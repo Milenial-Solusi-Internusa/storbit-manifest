@@ -1,5 +1,7 @@
 # AGENTS.md
 
+> ⛔ **KODE INI AKAN DIARSIPKAN — baca [`KEPUTUSAN_REBUILD.md`](KEPUTUSAN_REBUILD.md) dulu.** Keputusan 25 Nov 2026: enam modul inti Nexus dibangun ulang dari awal dalam program ERP 2027–2029. Repo ini tetap sistem produksi aktif sampai modul penggantinya live, tapi tidak lagi menerima arsitektur atau fitur baru (hanya bug operasional, keamanan, dan integritas data). Yang diwariskan ke rebuild **hanya dokumentasinya, bukan kodenya**.
+
 ## Project Identity
 
 Product Name: Nexus by MSI  

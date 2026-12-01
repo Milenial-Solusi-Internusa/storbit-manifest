@@ -1,5 +1,7 @@
 # Batch FS — Peta Struktur Target
 
+> ⛔ **KODE INI AKAN DIARSIPKAN — baca [`KEPUTUSAN_REBUILD.md`](../KEPUTUSAN_REBUILD.md) dulu.** Keputusan 25 Nov 2026: enam modul inti Nexus dibangun ulang dari awal dalam program ERP 2027–2029. Repo ini tetap sistem produksi aktif sampai modul penggantinya live, tapi tidak lagi menerima arsitektur atau fitur baru (hanya bug operasional, keamanan, dan integritas data). Yang diwariskan ke rebuild **hanya dokumentasinya, bukan kodenya**.
+
 Gambaran akhir struktur folder repo Nexus setelah seluruh Batch FS (Fase 1 sampai 7) selesai dieksekusi, hasil penerapan aturan di `Batch_FS_Fase_0_Aturan_Struktur.md` ke sembilan modul Bagian 1 Grand Design. Dokumen ini murni target, tidak mencampur status migrasi (mana yang sudah ada, mana yang belum) — status per item ditelusuri terpisah lewat catatan di Fase 0 dan Bagian 4 Gap Analysis.
 
 ---

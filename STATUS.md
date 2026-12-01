@@ -1,5 +1,7 @@
 # STATUS PROYEK — Nexus by MSI (Storbit MVP)
 
+> ⛔ **KODE INI AKAN DIARSIPKAN — baca [`KEPUTUSAN_REBUILD.md`](KEPUTUSAN_REBUILD.md) dulu.** Keputusan 25 Nov 2026: enam modul inti Nexus dibangun ulang dari awal dalam program ERP 2027–2029. Repo ini tetap sistem produksi aktif sampai modul penggantinya live, tapi tidak lagi menerima arsitektur atau fitur baru (hanya bug operasional, keamanan, dan integritas data). Yang diwariskan ke rebuild **hanya dokumentasinya, bukan kodenya**.
+
 > Ringkasan status untuk pemilik proyek. **Detail JANGAN dicari di sini** — status modul: **`docs/Governance/09_ROADMAP.md`** · sejarah pembangunan: **`docs/Governance/00_DEV_JOURNEY.md`** · utang teknis: **`docs/Governance/08_TECH_DEBT.md`**.
 > Tanggal rekap: **2026-07-08** · Branch: **`feat/sp-schema`** (FASE 0-3). Status merge ke `main`/production = **perlu konfirmasi**.
 > Catatan: DB dijalankan manual via SQL Editor (rekaman `supabase/migrations/`). Sebagian fitur "build clean, belum tes runtime penuh" (perlu login).

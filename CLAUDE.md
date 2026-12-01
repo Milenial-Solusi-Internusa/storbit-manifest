@@ -1,5 +1,7 @@
 # CLAUDE.md — Nexus by MSI
 
+> ⛔ **KODE INI AKAN DIARSIPKAN — baca [`KEPUTUSAN_REBUILD.md`](KEPUTUSAN_REBUILD.md) dulu.** Keputusan 25 Nov 2026: enam modul inti Nexus dibangun ulang dari awal dalam program ERP 2027–2029. Repo ini tetap sistem produksi aktif sampai modul penggantinya live, tapi tidak lagi menerima arsitektur atau fitur baru (hanya bug operasional, keamanan, dan integritas data). Yang diwariskan ke rebuild **hanya dokumentasinya, bukan kodenya**.
+
 > Lean entry point untuk Claude Code. Detail lengkap ada di `docs/` (daftar 19 dokumen acuan: `docs/Governance/00_INDEX_README.md`, lihat §Dokumentasi Lengkap di bawah). `AGENTS.md` = identitas produk + safety rules — struktur/kebijakan/prinsip JANGAN diubah (kontrak Codex, lihat `.codex/agents/*.toml`); koreksi angka/fakta yang TERVERIFIKASI basi (mis. line-count, nama domain) BOLEH, syarat diff sekecil mungkin + commit message eksplisit sebut "koreksi fakta" (pola commit `c5476ae`). `PROGRESS.md` = dev log per-tanggal.
 
 ## Quick Reference
