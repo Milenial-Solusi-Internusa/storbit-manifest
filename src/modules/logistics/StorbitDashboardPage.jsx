@@ -19,6 +19,7 @@
 
 import { useState, useEffect, useCallback, useMemo, Fragment } from 'react';
 import { pdf } from '@react-pdf/renderer';
+import { Link } from 'react-router';
 import {
   ClipboardList, Truck, PackageCheck, FileCheck2, Receipt, XCircle,
   AlertOctagon, Clock, AlertTriangle, PackageX, Boxes, ChevronRight,
@@ -324,8 +325,28 @@ function KpiCard({ item, active, onClick, warn, totalForPct }) {
 // Sel identifier (No SP / SKU) — afordansi klik yang bisa dijangkau keyboard.
 // Underline baru muncul saat hover supaya tabel tetap tenang saat diam; klik di
 // sel ini stopPropagation agar tidak menembak handler baris dua kali.
-function IdCell({ children, onActivate }) {
+// Prop `href` (opsional): kalau diisi, sel dirender sebagai <Link> sungguhan
+// (bukan span ber-onClick) — klik biasa tetap pindah di tab yang sama, tapi
+// Ctrl/Cmd+klik dan klik-tengah otomatis membuka tab baru, bawaan browser utk
+// elemen <a href> yang mustahil didapat dari onClick imperatif. Rute produk
+// belum punya alamat sendiri, jadi `href` cuma dipakai baris kind="sp".
+function IdCell({ children, onActivate, href }) {
   const [hover, setHover] = useState(false);
+  if (href) {
+    return (
+      <Link
+        to={href}
+        onClick={(e) => { e.stopPropagation(); }}
+        onMouseEnter={() => setHover(true)}
+        onMouseLeave={() => setHover(false)}
+        onFocus={() => setHover(true)}
+        onBlur={() => setHover(false)}
+        style={{ cursor: 'pointer', textDecoration: hover ? 'underline' : 'none', outline: 'none', color: 'inherit' }}
+      >
+        {children}
+      </Link>
+    );
+  }
   if (!onActivate) return <>{children}</>;
   return (
     <span
@@ -349,7 +370,7 @@ function IdCell({ children, onActivate }) {
 // kind 'product' SENGAJA 4 kolom (tanpa DC): products bukan entitas per-DC dan
 // satu produk bisa punya stok di beberapa gudang — kolom itu cuma akan berisi
 // tebakan. Menyimpang sadar dari 5 kolom mockup (keputusan 18 Agu 2026).
-function DrillTable({ title, rows, kind, loading, onRowClick }) {
+function DrillTable({ title, rows, kind, loading, onRowClick, hrefFor }) {
   const cols = kind === 'product'
     ? ['SKU', 'Produk', 'Tersedia', 'ROP']
     : ['No SP', 'Customer', 'DC', 'Tanggal', 'Status'];
@@ -399,7 +420,7 @@ function DrillTable({ title, rows, kind, loading, onRowClick }) {
                 : rows.map((r, i) => (
                     <tr key={`${r.customer_id || ''}|${r.sp_no}-${i}`} {...rowProps(r)}>
                       <td style={{ ...mono, fontSize: 12.5, ...td, color: C.purpleDeep }}>
-                        <IdCell onActivate={onRowClick ? () => onRowClick(r) : null}>{r.sp_no}</IdCell>
+                        <IdCell href={hrefFor ? hrefFor(r) : undefined} onActivate={onRowClick ? () => onRowClick(r) : null}>{r.sp_no}</IdCell>
                       </td>
                       <td style={{ ...body, fontSize: 13, ...td }}>{r.customer_name || '—'}</td>
                       <td style={{ ...body, fontSize: 12.5, ...td, color: C.muted }}>{r.dc_nama || '—'}</td>
@@ -647,7 +668,7 @@ function ProductCombobox({ products, value, onChange, loading, disabled }) {
 // DrillTable dipakai dua blok existing dan menyentuhnya berarti mempertaruhkan
 // keduanya untuk fitur yang tak mereka pakai. Gaya visualnya ditiru, kodenya
 // tidak dibagi.
-function ReportTable({ title, cols, rows, loading, error, empty, onRowClick, footer }) {
+function ReportTable({ title, cols, rows, loading, error, empty, onRowClick, footer, hrefFor }) {
   const td = { padding: '9px 14px', borderBottom: `1px solid ${C.divider}` };
   const rowProps = (row) => (onRowClick ? {
     onClick: () => onRowClick(row),
@@ -688,7 +709,9 @@ function ReportTable({ title, cols, rows, loading, error, empty, onRowClick, foo
                 <tr key={r.sp_no ? `${r.customer_id || ''}|${r.sp_no}` : (r.customer_id || r.product_id || i)} {...rowProps(r)}>
                   {cols.map((c) => (
                     <td key={c.h} style={{ ...(c.mono ? mono : body), fontSize: c.mono ? 12 : 12.5, ...td, textAlign: c.a || 'left', color: c.dim ? C.muted : C.ink, whiteSpace: c.wrap ? 'normal' : 'nowrap' }}>
-                      {c.render(r, i)}
+                      {c.id && hrefFor
+                        ? <IdCell href={hrefFor(r)} onActivate={onRowClick ? () => onRowClick(r) : null}>{c.render(r, i)}</IdCell>
+                        : c.render(r, i)}
                     </td>
                   ))}
                 </tr>
@@ -718,7 +741,7 @@ const makeCustomerCols = (uom) => [
 ];
 
 const makeSpCols = (uom) => [
-  { h: 'No SP',      mono: true, render: (r) => r.sp_no || '—' },
+  { h: 'No SP', id: true, mono: true, render: (r) => r.sp_no || '—' },
   { h: 'Customer',   wrap: true, render: (r) => r.customer_name || '—' },
   { h: 'DC',         dim: true,  render: (r) => r.dc_nama || '—' },
   { h: 'Tgl SP',     mono: true, render: (r) => fmtDate(r.sp_date) },
@@ -1074,7 +1097,7 @@ function ExportPanel({
 }
 
 /* ---------- halaman ---------- */
-export default function StorbitDashboardPage({ customers = [], showToast, onSelectSP, onSelectProduct }) {
+export default function StorbitDashboardPage({ customers = [], showToast, onSelectSP, onSelectProduct, spDetailHref }) {
   const [customerId, setCustomerId] = useState('');
   const [spType, setSpType]         = useState('');
 
@@ -2013,6 +2036,7 @@ export default function StorbitDashboardPage({ customers = [], showToast, onSele
             kind="sp"
             loading={spRowsLoading}
             onRowClick={onSelectSP}
+            hrefFor={spDetailHref}
           />
         </div>
 
@@ -2217,6 +2241,7 @@ export default function StorbitDashboardPage({ customers = [], showToast, onSele
               empty="Tidak ada SP untuk produk ini pada periode terpilih."
               footer={`${nf(spListRows.length)} SP ditampilkan`}
               onRowClick={onSelectSP}
+              hrefFor={spDetailHref}
             />
             {spListRows.length >= 200 && (
               <div style={{ ...mono, fontSize: 10.5, color: C.faint, marginTop: 8 }}>

@@ -1,5 +1,7 @@
 # Nexus MSI — Development Progress Log
 
+> ⛔ **KODE INI AKAN DIARSIPKAN — baca [`KEPUTUSAN_REBUILD.md`](KEPUTUSAN_REBUILD.md) dulu.** Keputusan 25 Nov 2026: enam modul inti Nexus dibangun ulang dari awal dalam program ERP 2027–2029. Repo ini tetap sistem produksi aktif sampai modul penggantinya live, tapi tidak lagi menerima arsitektur atau fitur baru (hanya bug operasional, keamanan, dan integritas data). Yang diwariskan ke rebuild **hanya dokumentasinya, bukan kodenya**.
+
 ## Catatan Susulan — fix kecil lama yang belum tercatat (ditambahkan 31 Jul 2026)
 
 > 19 perbaikan kecil (masing-masing 1 file, umumnya <10 baris kode) yang sebelumnya HANYA
@@ -30,6 +32,25 @@
 - **[2026-06-30]** Gate tombol "Ajukan TOP Request" (`CustomerDetailPage`) supaya hanya tampil untuk customer payment terms TEMPO (whitelist 5 nilai by nama). Commit `83efc99`.
 - **[2026-07-03]** Redesign `SalesOrderPage` (Daftar Pesanan) mengikuti mockup `SalesOrderClean.jsx` — retheme navy/orange, filter bar Status+Periode, baris clickable ke Detail. Commit `dd75c24`.
 - **[2026-07-04]** Quotation: tambah opsi Cargo Mode "Project" (tanpa sub-field khusus) + fitur "If Any" per baris charge (dikecualikan dari semua total). Commit `4ebb436`.
+
+## 2026-12-01
+
+### Fix UX — kolom "No SP" di 3 tempat (Dashboard Storbit ×2, Daftar Pesanan) kini `<Link>` sungguhan, bukan `<span onClick>` — Ctrl/Cmd+klik dan klik-tengah bisa membuka Detail SP di tab baru
+
+> Dipanggil doc-keeper di akhir unit kerja. Diff ketiga file dibaca langsung (`git diff`), dan `npm run build`/`node scripts/qa/lint-baseline.mjs`/`node scripts/qa/check-menu-paths.mjs`/`npx eslint` pada ketiga file DIJALANKAN ULANG dan DIVERIFIKASI LANGSUNG oleh doc-keeper — bukan sekadar menyalin laporan sesi.
+
+**Masalah.** Kolom "No SP" di `StorbitDashboardPage.jsx` (dua tempat — drill-down SP tab Ringkasan, tabel "Daftar SP" tab Laporan) dan `SalesOrderPage.jsx`/Daftar Pesanan (satu tempat) dibuat terlihat seperti link (underline saat hover) tapi sebelumnya selalu elemen `<span role="button" onClick={...}>` yang memanggil `navigate()` secara imperatif. Ctrl/Cmd+klik dan klik-tengah — perilaku bawaan browser yang cuma berlaku untuk elemen `<a href>`/`<Link>` sungguhan — tidak bisa membuka Detail SP di tab baru. Ketiganya menuju rute permanen yang sama: `spDetailPath(customerId, spNo)` (`src/routes/logistics-warehouse.routes.jsx:57`), rute yang lahir dari kontrak Batch FS Fase 2.5 G2 (22 Sep 2026 — lihat entri `CLAUDE.md` tanggal itu); rute itu sendiri sama sekali tidak diubah oleh fix ini, hanya cara ia dijangkau dari UI.
+
+**Fix — 3 file, FE-only, nol migrasi/SQL/skema, nol perubahan RLS.**
+- `src/modules/logistics/StorbitDashboardPage.jsx` — `IdCell` (sel identifier No SP/SKU dipakai `DrillTable` & `ReportTable`) dapat prop opsional baru `href`: terisi → render `<Link to={href}>` (import `Link` dari `'react-router'`, v7 — pola impor sama `src/routes/*.routes.jsx`, tapi ini **pemakaian PERTAMA `Link` di luar folder `src/routes/`**, diverifikasi `grep` seluruh `src/`); kosong → perilaku lama (`span`+`onActivate`+keyboard Enter/Space+hover-underline) **byte-identik**, nol dampak ke pemanggil yang tidak mengisi `href`. `DrillTable` dapat prop `hrefFor` (function row→string|undefined), diteruskan ke `IdCell` HANYA pada baris `kind="sp"` — drill-down SKU (`kind="product"`, tab Gudang) **sengaja tidak disentuh**, masih overlay state (`setSelectedProduct`+`setActiveMenu('product-detail')`) tanpa alamat URL sendiri. `ReportTable` dapat prop `hrefFor`, diaktifkan lewat flag baru `id:true` di definisi kolom — hanya kolom "No SP" di `makeSpCols` yang ditandai; `makeCustomerCols`/`TOP_COLS` tidak tersentuh. Komponen halaman `StorbitDashboardPage` dapat prop baru `spDetailHref`, diteruskan ke **dua** instance: DrillTable `kind="sp"` (tab Ringkasan) dan ReportTable "Daftar SP" (tab Laporan) — **tidak** diteruskan ke DrillTable `kind="product"`, ReportTable "Rincian Per Customer", maupun "Top 10 Produk" (baris produk/customer, bukan SP).
+- `src/modules/logistics/SalesOrderPage.jsx` — komponen baru `SpNoCell` (lokal, pola penamaan ikut konvensi file ini — `AksiBtn`/`AksiCell`, bukan meniru nama `IdCell` dari file sebelah) menggantikan markup `<span role="button">` yang sebelumnya ditulis inline langsung di baris tabel; logika sama (href terisi → `<Link>` + `textDecoration:'none'` eksplisit karena default `<a>` underline, stopPropagation tetap dipasang; href kosong → span+onActivate+keyboard seperti semula). Prop baru `spDetailHref` ditambahkan ke signature `SalesOrderPage`.
+- `src/routes/logistics-warehouse.routes.jsx` — `SalesOrderListRoute` dan `StorbitDashboardRoute` masing-masing dapat `spDetailHref={(g) => spDetailPath(...)}` **berdampingan** dengan `onSelectSP` yang sudah ada (tidak dihapus — klik biasa tanpa modifier tetap lewat `navigate()` imperatif seperti sebelumnya, cuma kini dari dalam handler `onClick` milik `<Link>`). `spDetailPath` sendiri tidak diubah satu karakter pun.
+
+**Sengaja tidak disentuh:** drill-down produk (`kind="product"`, tab Gudang StorbitDashboardPage) — masih overlay state, belum punya alamat URL; ReportTable "Rincian Per Customer" dan "Top 10 Produk" — barisnya bukan SP; kontrak rute `DETAIL_ROUTE_TEMPLATES.manifest`/`spDetailPath` itu sendiri.
+
+**Verifikasi (diukur ulang doc-keeper, bukan disalin dari laporan sesi).** `npm run build` → clean, **3076 modul** (nol modul baru — dua file existing bertambah besar, bukan file baru masuk graph). `node scripts/qa/lint-baseline.mjs` → **124 error/19 warning** vs baseline tertulis `scripts/qa/lint-baseline.json` **126/19** — nol regresi (angka di bawah baseline berasal dari fluktuasi pre-existing tak berkaitan dengan fix ini, bukan dari ketiga file yang disentuh). `node scripts/qa/check-menu-paths.mjs` → lolos, **334 id/325 rute**, nol path ganda/id basi (dijalankan karena file rute tersentuh — isinya cuma tambah prop, bukan ubah path, dan hasilnya memang tak bergeser dari angka sebelum fix ini). `npx eslint` langsung ke ketiga file → **0 error/0 warning**. ⚠️ **NOL tes runtime browser** (klik biasa, Ctrl+klik, Cmd+klik, klik-tengah) — menunggu tes manual.
+
+Nol TD baru, nol Keputusan Terbuka baru, nol entri `08_TECH_DEBT.md`/`09_ROADMAP.md` tersentuh — perbaikan afordansi UI murni di atas rute yang sudah ada sejak Batch FS Fase 2.5 G2, bukan perubahan arsitektur, bisnis, atau gate akses. Nol entri `CLAUDE.md` §Recent ditambahkan untuk fix ini — lingkupnya (dua komponen tabel lokal + dua baris wrapper rute) di bawah ambang entri Recent, yang sejauh ini dipakai untuk migrasi/gate/alur bisnis/keamanan, bukan afordansi UI pada rute existing.
 
 ## 2026-11-24
 

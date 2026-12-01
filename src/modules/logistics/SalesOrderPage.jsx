@@ -7,6 +7,7 @@
 // Manifest action still shows toast only (manifest state derived from qty/shipped_qty).
 
 import { useState, useMemo, useCallback } from 'react';
+import { Link } from 'react-router';
 import { calcItem } from '../../lib/spCalc'; // eslint-disable-line no-unused-vars
 import { setSpStatus } from '../../lib/db';
 import {
@@ -147,6 +148,37 @@ function Th({ children, k, sortK, sortDir, onClick, right, center }) {
         </span>
       )}
     </th>
+  );
+}
+
+// Sel "No SP" — klik biasa tetap pindah ke Detail SP di tab yang sama. Saat
+// `href` tersedia ia dirender sebagai <Link> sungguhan (bukan span ber-onClick)
+// supaya Ctrl/Cmd+klik dan klik-tengah otomatis membuka Detail SP di tab baru —
+// bawaan browser utk elemen <a href>, mustahil didapat dari onClick imperatif.
+// stopPropagation tetap dipasang supaya klik di sel ini tidak ikut men-trigger
+// onClick baris.
+function SpNoCell({ children, onActivate, href }) {
+  const style = {
+    cursor: 'pointer', fontWeight: 700, color: C.navy, fontSize: 14,
+    fontVariantNumeric: 'tabular-nums', letterSpacing: '.01em', whiteSpace: 'nowrap',
+  };
+  if (href) {
+    return (
+      <Link to={href} onClick={(e) => e.stopPropagation()} style={{ ...style, textDecoration: 'none' }}>
+        {children}
+      </Link>
+    );
+  }
+  return (
+    <span
+      role="button"
+      tabIndex={0}
+      onClick={(e) => { e.stopPropagation(); onActivate(); }}
+      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); onActivate(); } }}
+      style={style}
+    >
+      {children}
+    </span>
   );
 }
 
@@ -333,6 +365,7 @@ export default function SalesOrderPage({
   groupedSP = [],
   dcList = [],
   onSelectSP,
+  spDetailHref,
   onAddSP,
   onExport,
   onRefresh,
@@ -664,15 +697,9 @@ export default function SalesOrderPage({
                   <td style={{ ...td, color: C.mute, whiteSpace: 'nowrap' }}>{fmtDate(g.spDate)}</td>
                   {/* No SP — #angka navy + subteks · N produk (clickable → detail) */}
                   <td style={td}>
-                    <span
-                      role="button"
-                      tabIndex={0}
-                      onClick={(e) => { e.stopPropagation(); onSelectSP(g); }}
-                      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); onSelectSP(g); } }}
-                      style={{ cursor: 'pointer', fontWeight: 700, color: C.navy, fontSize: 14, fontVariantNumeric: 'tabular-nums', letterSpacing: '.01em', whiteSpace: 'nowrap' }}
-                    >
+                    <SpNoCell href={spDetailHref ? spDetailHref(g) : undefined} onActivate={() => onSelectSP(g)}>
                       <span style={{ color: C.faint, fontWeight: 400, marginRight: 1 }}>#</span>{g.spNo}
-                    </span>
+                    </SpNoCell>
                     <span style={{ fontSize: 11.5, color: C.faint, marginLeft: 8, whiteSpace: 'nowrap' }}>· {g.itemCount} produk</span>
                   </td>
                   {/* Customer — teks polos */}

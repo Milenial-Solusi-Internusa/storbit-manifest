@@ -74,6 +74,7 @@ function SalesOrderListRoute() {
         dcList={dcList}
         role={role}
         onSelectSP={(g) => navigate(spDetailPath(g.customerId, g.spNo))}
+        spDetailHref={(g) => spDetailPath(g.customerId, g.spNo)}
         // Penyatuan jalur Input SP (kontrak G0 #9) + keputusan Den 22 Sep 2026:
         // tombolnya kini digerbangi izin yang SAMA dengan rutenya (canInputSP) —
         // undefined = SalesOrderPage menyembunyikan tombolnya, jadi tak ada lagi
@@ -250,6 +251,7 @@ function StorbitDashboardRoute() {
         // pola lama `setSelectedProduct` + `setActiveMenu('product-detail')`,
         // yang di G1 dibawa sebagai overlay location.state.
         onSelectSP={(r) => navigate(spDetailPath(r.customer_id, r.sp_no))}
+        spDetailHref={(r) => spDetailPath(r.customer_id, r.sp_no)}
         onSelectProduct={(r) => {
           setSelectedProduct({ id: r.product_id });
           setActiveMenu('product-detail');
