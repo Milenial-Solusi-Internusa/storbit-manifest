@@ -53,7 +53,17 @@ type Candidate = {
   expired_date: string | null
 }
 
+type ItemRow = {
+  sku: string | null
+  product_name: string | null
+  qty: number | null
+  shipped_qty: number | null
+}
+
 type Tahap = 'LEWAT' | 'H-1' | 'H-3' | 'H-7'
+
+// Satu SP di dalam email: data SP + sisa hari + detail barangnya.
+type Row = Candidate & { hariSisa: number; items?: ItemRow[] }
 
 // Urut dari paling ketat ke paling ringan — classify() memilih entri
 // PERTAMA yang cutoff-nya terpenuhi sebagai tahap_mendesak.
@@ -66,17 +76,37 @@ const LADDER: Array<{ tahap: Tahap; cutoff: number }> = [
 
 const TAHAP_URUTAN: Tahap[] = ['LEWAT', 'H-1', 'H-3', 'H-7']
 
-const TAHAP_META: Record<Tahap, { label: string; bg: string; text: string }> = {
-  'LEWAT': { label: 'Sudah Lewat Tenggat', bg: '#FCEBEB', text: '#A32D2D' },
-  'H-1': { label: 'H-1 (Besok)', bg: '#FDEBE3', text: '#993C1D' },
-  'H-3': { label: 'H-3', bg: '#FDF3E3', text: '#8A6319' },
-  'H-7': { label: 'H-7', bg: '#E6F1FB', text: '#0C447C' },
+// ─── Tampilan email: mengikuti Nexus Design System Core 1.64.0 ─────────────
+// Token (hex dari halaman 02 Colour, mode Light): bg/surface, border,
+// text/default, text/muted, accent (ink), badge coral dan sage. Font:
+// Inter (isi), Source Serif 4 (judul), PT Mono (nomor dokumen); klien email
+// tidak memuat font web, jadi tiap tumpukan font punya cadangan aman.
+const DS = {
+  page: '#F7F9F7',     // bg/surface
+  card: '#FFFFFF',     // bg/page, bg/card
+  border: '#DDE4DE',   // border
+  text: '#4B584E',     // text/default
+  muted: '#677569',    // text/muted
+  ink: '#1F2528',      // accent, badge/ink/bg
+  on: '#FFFFFF',       // accent/on
+  sans: "Inter,'Helvetica Neue',Arial,sans-serif",
+  serif: "'Source Serif 4',Georgia,'Times New Roman',serif",
+  mono: "'PT Mono','Courier New',monospace",
+}
+
+// Aturan Inbox Nexus: lencana coral untuk yang sudah lewat atau hampir
+// kedaluwarsa; sage (netral) untuk yang belum mendesak.
+const TAHAP_META: Record<Tahap, { label: string; short: string; bg: string; text: string }> = {
+  'LEWAT': { label: 'Lewat tenggat', short: 'Lewat', bg: '#F9EBEA', text: '#B63629' },
+  'H-1': { label: 'Besok (H-1)', short: 'H-1', bg: '#F9EBEA', text: '#B63629' },
+  'H-3': { label: 'H-3', short: 'H-3', bg: '#EFF0ED', text: '#5E6B47' },
+  'H-7': { label: 'H-7', short: 'H-7', bg: '#EFF0ED', text: '#5E6B47' },
 }
 
 const STATUS_LABELS: Record<PendingOpenStatus, string> = {
   DRAFT: 'Draft',
   CONFIRMED: 'Dikonfirmasi',
-  MENUNGGU_STOK: 'Menunggu Stok',
+  MENUNGGU_STOK: 'Menunggu stok',
   PICKING: 'Picking',
   PACKED: 'Packed',
 }
@@ -120,74 +150,153 @@ function classify(hariSisa: number): { tahapMendesak: Tahap; tahapRingan: Tahap[
   return null // hari_sisa > 7 — belum masuk tahap apa pun
 }
 
+const BULAN = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des']
+
+// "2026-12-10" -> "10 Des 2026" (format tanggal Nexus: 24 Nov 2026)
+function formatTanggal(iso: string | null): string {
+  if (!iso) return '—'
+  const [y, m, d] = iso.split('-').map(Number)
+  return `${d} ${BULAN[m - 1]} ${y}`
+}
+
+function sisaLabel(hariSisa: number): string {
+  if (hariSisa < 0) return `Lewat ${Math.abs(hariSisa)} hari`
+  if (hariSisa === 0) return 'Hari ini'
+  return `Sisa ${hariSisa} hari`
+}
+
 function buildDetailUrl(customerId: string, spNo: string): string {
   return `https://nexus.msigroup.co.id/logistics-warehouse/warehouse/sales-order/${customerId}/${encodeURIComponent(spNo)}`
 }
 
-function renderRows(rows: Array<Candidate & { hariSisa: number }>): string {
+function badge(tahap: Tahap, text: string): string {
+  const m = TAHAP_META[tahap]
+  return `<span style="display:inline-block; background:${m.bg}; color:${m.text}; font-family:${DS.sans}; font-size:12px; line-height:16px; font-weight:600; padding:3px 10px; border-radius:6px; white-space:nowrap;">${escapeHtml(text)}</span>`
+}
+
+const MAX_ITEMS_PER_SP = 5
+
+// 8230 -> "8.230" (pemisah ribuan Indonesia, tanpa bergantung pada ICU runtime)
+function formatQty(n: number | null): string {
+  if (n === null || n === undefined) return '—'
+  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, '.')
+}
+
+// Detail barang per SP: nama, SKU (kode), qty. Maksimal MAX_ITEMS_PER_SP baris,
+// sisanya diringkas supaya email tidak memanjang.
+function renderItems(items?: ItemRow[]): string {
+  if (!items || items.length === 0) return ''
+  const shown = items.slice(0, MAX_ITEMS_PER_SP)
+  const more = items.length - shown.length
+  const th = `font-family:${DS.sans}; font-size:11px; line-height:16px; font-weight:600; letter-spacing:0.08em; text-transform:uppercase; color:${DS.muted};`
+  const body = shown
+    .map((it) => {
+      const dikirim = (it.shipped_qty ?? 0) > 0
+        ? `<div style="font-size:12px; line-height:16px; font-weight:normal; color:${DS.muted};">dikirim ${escapeHtml(formatQty(it.shipped_qty))}</div>`
+        : ''
+      return `<tr>
+  <td style="padding:8px 0 8px 12px; border-top:1px solid ${DS.border}; vertical-align:top; font-family:${DS.sans};">
+    <div style="font-size:13px; line-height:18px; color:${DS.ink};">${escapeHtml(it.product_name ?? '—')}</div>
+    <div style="font-family:${DS.mono}; font-size:12px; line-height:16px; color:${DS.muted};">${escapeHtml(it.sku ?? '—')}</div>
+  </td>
+  <td align="right" style="padding:8px 12px 8px 12px; border-top:1px solid ${DS.border}; vertical-align:top; white-space:nowrap; font-family:${DS.sans}; font-size:13px; line-height:18px; font-weight:600; color:${DS.ink};">${escapeHtml(formatQty(it.qty))}${dikirim}</td>
+</tr>`
+    })
+    .join('')
+  const moreRow = more > 0
+    ? `<tr><td colspan="2" style="padding:8px 12px; border-top:1px solid ${DS.border}; font-family:${DS.sans}; font-size:12px; line-height:16px; color:${DS.muted};">+${more} barang lainnya. Lihat di Nexus.</td></tr>`
+    : ''
+  return `<table width="100%" cellpadding="0" cellspacing="0" style="background:${DS.page}; border:1px solid ${DS.border}; border-radius:8px;">
+<tr><td style="padding:8px 0 6px 12px; ${th}">Barang</td><td align="right" style="padding:8px 12px 6px 12px; ${th}">Qty</td></tr>
+${body}${moreRow}
+</table>`
+}
+
+// Satu SP = satu baris dua kolom. Kiri: nomor SP (kode, tautan), customer,
+// DC dan status. Kanan: lencana sisa hari dan tanggal expired. Tanpa tabel
+// banyak kolom, supaya teks tidak terpotong di layar sempit.
+function renderRows(tahap: Tahap, rows: Array<Row>): string {
   return rows
     .map(
-      (r) => `<tr>
-  <td style="padding:6px 8px; border-bottom:1px solid #EDE7D9;"><a href="${buildDetailUrl(r.customer_id, r.sp_no)}" style="color:#144682; text-decoration:none; font-weight:bold;">${escapeHtml(r.sp_no)}</a></td>
-  <td style="padding:6px 8px; border-bottom:1px solid #EDE7D9;">${escapeHtml(r.customer_name ?? '—')}</td>
-  <td style="padding:6px 8px; border-bottom:1px solid #EDE7D9;">${escapeHtml(r.dc_nama ?? '—')}</td>
-  <td style="padding:6px 8px; border-bottom:1px solid #EDE7D9;">${escapeHtml(STATUS_LABELS[r.status] ?? r.status)}</td>
-  <td style="padding:6px 8px; border-bottom:1px solid #EDE7D9;">${escapeHtml(r.expired_date)}</td>
-  <td style="padding:6px 8px; border-bottom:1px solid #EDE7D9; text-align:right;">${r.hariSisa <= 0 ? `${Math.abs(r.hariSisa)} hari lewat` : `${r.hariSisa} hari`}</td>
-</tr>`,
+      (r) => {
+        const adaItem = !!r.items && r.items.length > 0
+        const padB = adaItem ? 8 : 14
+        return `<tr>
+  <td style="padding:14px 0 ${padB}px; border-top:1px solid ${DS.border}; vertical-align:top; font-family:${DS.sans};">
+    <a href="${buildDetailUrl(r.customer_id, r.sp_no)}" style="font-family:${DS.mono}; font-size:14px; line-height:20px; font-weight:bold; color:${DS.ink}; text-decoration:none;">SP ${escapeHtml(r.sp_no)}</a>
+    <div style="font-size:14px; line-height:20px; font-weight:500; color:${DS.ink}; margin-top:4px;">${escapeHtml(r.customer_name ?? '—')}</div>
+    <div style="font-size:13px; line-height:18px; color:${DS.muted}; margin-top:2px;">${escapeHtml(r.dc_nama ?? '—')} &middot; ${escapeHtml(STATUS_LABELS[r.status] ?? r.status)}</div>
+  </td>
+  <td align="right" style="padding:14px 0 ${padB}px 16px; border-top:1px solid ${DS.border}; vertical-align:top; white-space:nowrap; font-family:${DS.sans};">
+    ${badge(tahap, sisaLabel(r.hariSisa))}
+    <div style="font-size:12px; line-height:16px; color:${DS.muted}; margin-top:8px;">Expired</div>
+    <div style="font-size:13px; line-height:18px; font-weight:600; color:${DS.ink};">${escapeHtml(formatTanggal(r.expired_date))}</div>
+  </td>
+</tr>${adaItem ? `
+<tr><td colspan="2" style="padding:0 0 14px;">${renderItems(r.items)}</td></tr>` : ''}`
+      },
     )
     .join('')
 }
 
-function renderSection(tahap: Tahap, rows: Array<Candidate & { hariSisa: number }>): string {
+function renderSection(tahap: Tahap, rows: Array<Row>): string {
   if (rows.length === 0) return ''
-  const meta = TAHAP_META[tahap]
   const shown = rows.slice(0, MAX_ROWS_PER_SECTION)
   const overflow = rows.length - shown.length
-  return `<table cellpadding="0" cellspacing="0"><tr><td style="background:${meta.bg}; color:${meta.text}; font-size:12px; font-weight:bold; padding:5px 12px; border-radius:20px;">${escapeHtml(meta.label)} &middot; ${rows.length} SP</td></tr></table>
-<div style="height:10px; line-height:10px; font-size:1px;">&nbsp;</div>
-<table width="100%" cellpadding="0" cellspacing="0" style="font-size:13px; margin-bottom:20px;">
-<tr style="color:#8A8578; text-align:left;">
-  <td style="padding:4px 8px;">No. SP</td><td style="padding:4px 8px;">Customer</td>
-  <td style="padding:4px 8px;">DC Tujuan</td><td style="padding:4px 8px;">Status</td>
-  <td style="padding:4px 8px;">Expired</td><td style="padding:4px 8px; text-align:right;">Sisa</td>
-</tr>
-${renderRows(shown)}
+  return `<table width="100%" cellpadding="0" cellspacing="0" style="margin:24px 0 0;"><tr>
+<td style="font-family:${DS.sans}; font-size:11px; line-height:16px; font-weight:600; letter-spacing:0.08em; text-transform:uppercase; color:${DS.muted};">${escapeHtml(TAHAP_META[tahap].label)} &middot; ${rows.length} SP</td>
+</tr></table>
+<table width="100%" cellpadding="0" cellspacing="0" style="margin:8px 0 0;">
+${renderRows(tahap, shown)}
 </table>
-${overflow > 0 ? `<div style="font-size:12px; color:#8A8578; margin-bottom:16px;">+${overflow} SP lainnya pada tahap ini — lihat daftar lengkap SP di Nexus.</div>` : ''}`
+${overflow > 0 ? `<div style="font-family:${DS.sans}; font-size:12px; color:${DS.muted}; padding-top:10px; border-top:1px solid ${DS.border};">+${overflow} SP lainnya pada tahap ini. Lihat daftar lengkap di Nexus.</div>` : ''}`
 }
 
-function buildEmailHtml(byTahap: Record<Tahap, Array<Candidate & { hariSisa: number }>>, tanpaTanggal: number): string {
+// Strip ringkasan: empat sel, satu per tahap (label overline, angka besar).
+function renderStrip(byTahap: Record<Tahap, Array<Row>>): string {
+  const cells = TAHAP_URUTAN.map(
+    (t, i) => `<td align="center" width="25%" style="padding:12px 4px; ${i > 0 ? `border-left:1px solid ${DS.border};` : ''} font-family:${DS.sans};">
+<div style="font-size:11px; line-height:16px; font-weight:600; letter-spacing:0.08em; text-transform:uppercase; color:${DS.muted};">${escapeHtml(TAHAP_META[t].short)}</div>
+<div style="font-size:24px; line-height:32px; font-weight:600; color:${DS.ink};">${byTahap[t].length}</div>
+</td>`,
+  ).join('')
+  return `<table width="100%" cellpadding="0" cellspacing="0" style="background:${DS.page}; border:1px solid ${DS.border}; border-radius:8px; margin-top:20px;"><tr>${cells}</tr></table>`
+}
+
+function buildEmailHtml(byTahap: Record<Tahap, Array<Row>>, tanpaTanggal: number, tanggalHariIni: string): string {
   const sections = TAHAP_URUTAN.map((t) => renderSection(t, byTahap[t])).join('')
   const totalSp = TAHAP_URUTAN.reduce((s, t) => s + byTahap[t].length, 0)
-  return `<table width="100%" cellpadding="0" cellspacing="0" style="background:#F6EFE3; padding:24px 0;">
-<tr><td align="center">
-<table width="640" cellpadding="0" cellspacing="0" style="background:#F6EFE3; border-radius:8px; font-family:Arial,Helvetica,sans-serif;">
+  return `<table width="100%" cellpadding="0" cellspacing="0" style="background:${DS.page};">
+<tr><td align="center" style="padding:24px 12px;">
+<table width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;">
 
-<tr><td style="background:#144682; padding:20px 28px; border-radius:8px 8px 0 0;">
-<div style="color:#FFFFFF; font-size:18px; font-weight:bold;">NEXUS</div>
-<div style="color:#B8CBE8; font-size:11px; margin-top:2px;">by MSI Group &middot; Storbit Logistics</div>
+<tr><td style="padding:0 4px 16px;">
+<table cellpadding="0" cellspacing="0"><tr>
+<td style="background:${DS.ink}; color:${DS.on}; font-family:${DS.sans}; font-size:16px; line-height:32px; font-weight:bold; width:32px; height:32px; text-align:center; border-radius:8px;">N</td>
+<td style="padding-left:10px; font-family:${DS.sans}; font-size:15px; font-weight:600; color:${DS.ink};">Nexus</td>
+</tr></table>
 </td></tr>
 
-<tr><td style="padding:28px;">
-<table width="100%" cellpadding="0" cellspacing="0" style="background:#FFFFFF; border-radius:8px; border:1px solid #C9B896;">
-<tr><td style="padding:24px;">
+<tr><td style="background:${DS.card}; border:1px solid ${DS.border}; border-radius:12px; padding:28px 24px;">
 
-<div style="font-size:13px; color:#8A8578;">Ringkasan Harian</div>
-<div style="font-size:22px; font-weight:bold; color:#1A1A1A; margin:2px 0 16px;">${totalSp} SP Mendekati/Lewat Tenggat Kirim</div>
+<div style="font-family:${DS.sans}; font-size:11px; line-height:16px; font-weight:600; letter-spacing:0.08em; text-transform:uppercase; color:${DS.muted};">Pengingat tenggat kirim &middot; ${escapeHtml(formatTanggal(tanggalHariIni))}</div>
+<div style="font-family:${DS.serif}; font-size:22px; line-height:30px; font-weight:600; color:${DS.ink}; margin-top:6px;">${totalSp} SP perlu perhatian</div>
+<div style="font-family:${DS.sans}; font-size:14px; line-height:20px; color:${DS.text}; margin-top:6px;">Mendekati atau melewati tenggat kirim dan belum dikirim.</div>
+
+${renderStrip(byTahap)}
 
 ${sections}
 
-${tanpaTanggal > 0 ? `<div style="font-size:12px; color:#8A8578; border-top:1px solid #EDE7D9; padding-top:12px; margin-top:4px;">${tanpaTanggal} SP belum punya tanggal tenggat (expired_date) — tidak diikutkan di ringkasan ini.</div>` : ''}
+${tanpaTanggal > 0 ? `<div style="font-family:${DS.sans}; font-size:12px; line-height:18px; color:${DS.muted}; margin-top:24px; padding-top:12px; border-top:1px solid ${DS.border};">${tanpaTanggal} SP belum punya tanggal expired, jadi tidak ikut dihitung.</div>` : ''}
 
-<div style="height:16px; line-height:16px; font-size:1px;">&nbsp;</div>
-<a href="https://nexus.msigroup.co.id/logistics-warehouse/warehouse/sales-order" style="display:block; background:#E85A1E; color:#FFFFFF; font-size:14px; font-weight:bold; text-decoration:none; padding:13px; border-radius:6px; text-align:center;">Buka daftar SP di Nexus</a>
+<table width="100%" cellpadding="0" cellspacing="0" style="margin-top:28px;"><tr>
+<td align="center" style="background:${DS.ink}; border-radius:8px;">
+<a href="https://nexus.msigroup.co.id/logistics-warehouse/warehouse/sales-order" style="display:block; font-family:${DS.sans}; font-size:14px; line-height:20px; font-weight:600; color:${DS.on}; text-decoration:none; padding:12px 16px;">Buka daftar SP di Nexus</a>
+</td></tr></table>
 
 </td></tr>
-</table>
-</td></tr>
 
-<tr><td style="text-align:center; padding:0 28px 22px; font-size:11px; color:#8A8578;">Email otomatis dari sistem Nexus. Jangan dibalas ke alamat ini.</td></tr>
+<tr><td align="center" style="padding:16px 12px 0; font-family:${DS.sans}; font-size:12px; line-height:18px; color:${DS.muted};">Email otomatis dari Nexus, MSI Group. Jangan dibalas ke alamat ini.</td></tr>
 
 </table>
 </td></tr>
@@ -218,7 +327,7 @@ Deno.serve(async (req) => {
   // Klasifikasikan setiap SP berekspired_date. hariSisa negatif = sudah
   // lewat. SP dengan hari_sisa > 7 (classify() -> null) dilewati total —
   // nol baris ditulis, belum waktunya.
-  type Classified = Candidate & { hariSisa: number; tahapMendesak: Tahap; tahapRingan: Tahap[] }
+  type Classified = Candidate & { hariSisa: number; tahapMendesak: Tahap; tahapRingan: Tahap[]; items?: ItemRow[] }
   const classified: Classified[] = []
   for (const r of rows) {
     if (!r.expired_date) continue
@@ -226,6 +335,30 @@ Deno.serve(async (req) => {
     const hasil = classify(hariSisa)
     if (!hasil) continue
     classified.push({ ...r, hariSisa, tahapMendesak: hasil.tahapMendesak, tahapRingan: hasil.tahapRingan })
+  }
+  // Paling mendesak dulu (expired_date naik), lalu nomor SP.
+  classified.sort((a, b) => (a.expired_date! < b.expired_date! ? -1 : a.expired_date! > b.expired_date! ? 1 : a.sp_no.localeCompare(b.sp_no)))
+
+  // Detail barang (SKU, nama, qty) untuk SP yang akan masuk email. Kegagalan
+  // di sini TIDAK boleh menahan pengingat: email tetap terkirim tanpa rincian.
+  if (!dryRun && classified.length > 0) {
+    const { data: itemRows, error: itemErr } = await supabase
+      .from('sp_items')
+      .select('sp_no, customer_id, sku, product_name, qty, shipped_qty')
+      .in('sp_no', [...new Set(classified.map((c) => c.sp_no))])
+      .order('sku', { ascending: true })
+    if (itemErr) {
+      console.error('[sp-expiry-reminder] ambil sp_items gagal (email tanpa rincian barang):', itemErr)
+    } else {
+      const byKey = new Map<string, ItemRow[]>()
+      for (const it of itemRows ?? []) {
+        const k = `${it.customer_id}|${it.sp_no}`
+        const arr = byKey.get(k) ?? []
+        arr.push({ sku: it.sku, product_name: it.product_name, qty: it.qty, shipped_qty: it.shipped_qty })
+        byKey.set(k, arr)
+      }
+      for (const c of classified) c.items = byKey.get(`${c.customer_id}|${c.sp_no}`) ?? []
+    }
   }
 
   // Baris yang akan diklaim ke sp_expiry_reminder_log: satu 'sent' per SP
@@ -395,7 +528,7 @@ Deno.serve(async (req) => {
     const from = Deno.env.get('RESEND_FROM_EMAIL') ?? 'Nexus by MSI <onboarding@resend.dev>'
 
     const totalSp = TAHAP_URUTAN.reduce((s, t) => s + grouped[t].length, 0)
-    const html = buildEmailHtml(grouped, tanpaTgl)
+    const html = buildEmailHtml(grouped, tanpaTgl, todayWIB)
 
     try {
       const resendRes = await fetch('https://api.resend.com/emails', {

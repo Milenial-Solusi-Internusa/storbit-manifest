@@ -6,10 +6,13 @@
 --            di-deploy SEBELUM migrasi ini dijalankan — kalau belum,
 --            net.http_post akan gagal connect ke URL yang belum ada begitu
 --            jadwal ini jalan pertama kali.
--- Status:    DRAFT — belum dijalankan. SENGAJA file TERPISAH dari migrasi
---            RPC+tabel supaya jadwal cron bisa dipasang BELAKANGAN, setelah
---            fungsi dideploy & diuji manual (dry_run + skip_log) — bukan
---            otomatis aktif begitu migrasi tabel/RPC jalan.
+-- Status:    sudah diterapkan di production 9 Des 2026 via SQL Editor.
+--            Diverifikasi 9 Des 2026 — isi cron.job.command byte-for-byte
+--            identik dengan SELECT net.http_post(...) di bawah, termasuk
+--            timeout_milliseconds := 15000. SENGAJA file TERPISAH dari
+--            migrasi RPC+tabel supaya jadwal cron bisa dipasang BELAKANGAN,
+--            setelah fungsi dideploy & diuji manual (dry_run + skip_log) —
+--            bukan otomatis aktif begitu migrasi tabel/RPC jalan.
 --
 -- CATATAN: reuse secret Vault 'aging_pipeline_key' yang sudah ada (service
 -- role key, dipakai juga aging-pipeline/bnf-overdue-reminder/
