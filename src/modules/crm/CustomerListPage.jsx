@@ -362,6 +362,24 @@ export function CustomerFormModal({ initial, onClose, onSaved, showToast }) {
         ...(form.assigned_to && { assigned_to: form.assigned_to }),
       };
 
+      // Lead Assignment harus mematikan penanda parkir Lead Pool kalau yang
+      // terjadi memang assignment BARU (assigned_to BERUBAH) — bukan sekadar
+      // menyimpan ulang field lain pada akun yang sudah punya pemilik di pool
+      // (241 akun pool-dengan-pemilik-lama tidak boleh terdampak hanya karena
+      // dibuka-lalu-disimpan tanpa mengubah salesperson). Siklus parkir pull_*
+      // direset bersih, konsisten dgn pola EF aging-pipeline saat
+      // is_in_lead_pool berubah.
+      const reassigning = !!initial?.id && !!form.assigned_to && form.assigned_to !== (initial?.assigned_to || '');
+      if (reassigning && initial?.is_in_lead_pool) {
+        payload.is_in_lead_pool    = false;
+        payload.pull_status        = null;
+        payload.pull_justification = null;
+        payload.pull_requested_at  = null;
+        payload.pull_requested_by  = null;
+        payload.pull_approved_by   = null;
+        payload.pull_approved_at   = null;
+      }
+
       let error;
       if (initial?.id) {
         ({ error } = await supabase.from('accounts').update(payload).eq('id', initial.id));

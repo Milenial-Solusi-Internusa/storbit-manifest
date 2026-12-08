@@ -83,7 +83,7 @@ export default function LeadPoolApprovalPage({ showToast }) {
     setLoading(true);
     let query = supabase
       .from('accounts')
-      .select('id, name, pipeline_stage, assigned_to, pull_requested_at, pull_justification, assigned_profile:profiles!prospects_assigned_to_fkey(full_name)')
+      .select('id, name, pipeline_stage, assigned_to, pull_requested_by, pull_requested_at, pull_justification, assigned_profile:profiles!prospects_assigned_to_fkey(full_name)')
       .eq('pull_status', 'pending')
       .is('deleted_at', null);
     if (!isAllEntities) query = query.eq('company_id', profile.company_id);
@@ -97,13 +97,15 @@ export default function LeadPoolApprovalPage({ showToast }) {
     return () => { cancelled = true; };
   }, [profile?.id, profile?.company_id, isAllEntities, showToast, reloadKey]);
 
-  // Notify the prospect's assigned sales. Best-effort.
+  // Notify the requester (pull_requested_by). Fallback ke assigned_to lama
+  // untuk request yang dibuat SEBELUM kolom pull_requested_by ada. Best-effort.
   const notifySales = useCallback(async (account, title, body) => {
-    if (!account.assigned_to) return;
+    const recipientId = account.pull_requested_by || account.assigned_to;
+    if (!recipientId) return;
     try {
       await supabase.from('notifications').insert({
         company_id: profile.company_id,
-        user_id: account.assigned_to,
+        user_id: recipientId,
         event_type: 'lead_pool_pull_result',
         title,
         body,
@@ -116,6 +118,13 @@ export default function LeadPoolApprovalPage({ showToast }) {
   }, [profile?.company_id]);
 
   const handleApprove = useCallback(async (account) => {
+    // Request yang diajukan SEBELUM kolom pull_requested_by ada tidak punya
+    // data peminta — diblokir eksplisit daripada diam-diam menyisakan
+    // assigned_to kosong lagi (akar bug yang baru ditutup di fix ini).
+    if (!account.pull_requested_by) {
+      showToast?.(`Tidak bisa approve "${account.name}": request ini tidak punya data peminta (dibuat sebelum perbaikan ini). Minta sales mengajukan ulang "Tarik ke Pipeline".`, 'error');
+      return;
+    }
     setBusyId(account.id);
     const newStage = prevStageOf(account.pipeline_stage);
     const nowIso = new Date().toISOString();
@@ -129,6 +138,12 @@ export default function LeadPoolApprovalPage({ showToast }) {
       is_in_lead_pool: false,
       pipeline_stage: newStage,
       stage_changed_at: nowIso,
+      // Pemilik akun = peminta yang disetujui — selalu menimpa, termasuk kalau
+      // sebelumnya sudah ada pemilik lain (keputusan Den 8 Des 2026). Kedua
+      // kolom ditulis karena assigned_profile TIDAK disinkron otomatis dari
+      // assigned_to (dikonfirmasi: nol trigger DB).
+      assigned_to: account.pull_requested_by,
+      assigned_profile: account.pull_requested_by,
     }).eq('id', account.id);
     setBusyId(null);
     if (error) { showToast?.('Failed to approve: ' + error.message, 'error'); return; }

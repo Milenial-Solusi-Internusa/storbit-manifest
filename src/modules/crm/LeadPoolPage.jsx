@@ -174,6 +174,7 @@ export default function LeadPoolPage({ showToast }) {
     const { error } = await supabase.from('accounts').update({
       pull_justification: justification,
       pull_requested_at: new Date().toISOString(),
+      pull_requested_by: profile.id,
       pull_status: 'pending',
     }).eq('id', account.id);
     if (error) { showToast?.('Failed to send request: ' + error.message, 'error'); return false; }
@@ -181,7 +182,7 @@ export default function LeadPoolPage({ showToast }) {
     showToast?.(`Claim request for "${account.name}" sent to the manager`, 'success');
     refetch();
     return true;
-  }, [showToast, notifyManagers, refetch]);
+  }, [profile, showToast, notifyManagers, refetch]);
 
   return (
     <div style={{ fontFamily: "'Inter',system-ui,sans-serif", color: C.ink }}>
