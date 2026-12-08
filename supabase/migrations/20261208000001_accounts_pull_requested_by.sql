@@ -1,0 +1,68 @@
+-- =============================================================================
+-- Migration: 20261208000001_accounts_pull_requested_by
+-- Phase:     Bug fix Lead Pool — approve "Tarik ke Pipeline" tidak pernah
+--            mengisi accounts.assigned_to, karena tidak ada kolom yang
+--            menyimpan SIAPA yang mengajukan tarik. Untuk akun Free Agent
+--            (assigned_to NULL) hasilnya akun masuk pipeline TANPA pemilik.
+--            Insiden nyata: rilis massal 4 Des 2026 melepas 959 lead tanpa
+--            aktivitas jadi Free Agent (is_in_lead_pool=true, assigned_to &
+--            assigned_profile dikosongkan) — pull-approve sesudahnya memicu
+--            bug ini. 4 akun sudah diperbaiki manual oleh Den sebelum fix ini
+--            (AMAN BERKAH SEJAHTERA, UNGGUL PRAKARSA PRISMA, ENERGI MAKMUR
+--            BUANA, SINAR ARMADA GLOBALINDO) — assigned_to-nya sudah terisi,
+--            assigned_profile dibiarkan NULL (lihat verifikasi di bawah).
+-- Depends:   accounts.pull_status / pull_requested_at / pull_justification /
+--            pull_approved_by / pull_approved_at sudah ada (lima kolom
+--            pull_* lama, `03_DATA_MODEL.md`). Kolom baru ini meniru persis
+--            pola FK pull_approved_by (REFERENCES profiles(id) ON DELETE SET
+--            NULL, nullable, tanpa DEFAULT/trigger — murni ditulis dari FE
+--            saat request diajukan, `LeadPoolPage.jsx` `submitPull`).
+-- Status:    BELUM DIJALANKAN di mana pun (ditulis 8 Des 2026).
+-- RELEASE-PACKAGE:  launching — FE baru (src/modules/crm/LeadPoolPage.jsx
+--                   submitPull menulis kolom ini; LeadPoolApprovalPage.jsx
+--                   handleApprove membaca & memakainya untuk mengisi
+--                   assigned_to/assigned_profile) langsung bergantung pada
+--                   kolom ini ADA. Kolom WAJIB sudah live SEBELUM kode itu
+--                   di-deploy — kalau terbalik, update dari submitPull akan
+--                   gagal keras ("column pull_requested_by does not exist").
+-- DEPENDS-ON:       tidak ada
+-- PROBE:            SELECT COALESCE((SELECT true FROM information_schema.columns
+--                   WHERE table_schema='public' AND table_name='accounts'
+--                   AND column_name='pull_requested_by'), false);
+--
+-- PRA-CEK (dijalankan 8 Des 2026 ke production untmpqceexwxzuhlmyrg, READ-ONLY,
+-- via Supabase MCP execute_sql — bukan via SQL Editor manual, karena tujuannya
+-- murni verifikasi sebelum menulis file ini, bukan eksekusi):
+--   SELECT column_name FROM information_schema.columns
+--    WHERE table_schema='public' AND table_name='accounts'
+--      AND column_name='pull_requested_by';
+--   -> HASIL: 0 baris (kolom belum ada di production — aman ADD COLUMN biasa,
+--      sengaja TANPA "IF NOT EXISTS" supaya tabrakan nama tidak tersembunyi).
+--
+-- VERIFIKASI SAMPINGAN (jawaban pertanyaan Den: apakah assigned_profile ikut
+-- terisi otomatis saat assigned_to diisi — lihat laporan akhir untuk detail):
+--   - NOL trigger/fungsi DB menulis accounts.assigned_profile dari
+--     accounts.assigned_to (grep schema_snapshot.sql: nol hit).
+--   - Produksi (1.459 akun hidup): has_assigned_to=500, has_assigned_profile
+--     HANYA 41 (8,2%); 459 akun punya assigned_to tapi assigned_profile NULL;
+--     0 akun yang keduanya terisi tapi NILAINYA BEDA. Jadi "kembar" di
+--     produksi adalah KEBETULAN (hanya utk akun yang deal-nya juga pernah
+--     disentuh fitur terpisah "Edit Deal"), BUKAN sinkronisasi otomatis.
+--   - Konsekuensi: handleApprove (Task 1, kode FE) ditulis untuk mengisi
+--     KEDUA kolom (assigned_to DAN assigned_profile) dari pull_requested_by.
+--     Jalur Edit Customer/"Lead Assignment" (Task 2) TETAP TIDAK menulis
+--     assigned_profile — mengikuti pola yang SUDAH ADA di situ (jalur itu
+--     memang tidak pernah menulis assigned_profile, hanya "Edit Deal" yang
+--     menulis kolom tersebut).
+--
+-- RENCANA RILIS (urutan wajib, instruksi Den 8 Des 2026):
+--   1. Jalankan file ini di STAGING (oovmlhilhqzejnawqkvt) — tes manual lewat
+--      Vercel Preview branch fix/lead-pool-owner-assignment.
+--   2. Setelah lolos checklist tes manual (lihat laporan akhir PR), jalankan
+--      di PRODUCTION (untmpqceexwxzuhlmyrg).
+--   3. Baru setelah kolomnya live di production, merge PR ke main — supaya
+--      kode yang membaca/menulis kolom ini tidak pernah live tanpa kolomnya.
+-- =============================================================================
+
+ALTER TABLE public.accounts
+  ADD COLUMN pull_requested_by uuid REFERENCES public.profiles(id) ON DELETE SET NULL;

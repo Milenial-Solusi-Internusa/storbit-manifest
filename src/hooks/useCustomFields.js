@@ -38,7 +38,7 @@ export const STANDARD_COLUMNS = {
     'account_status',
     // aging pipeline + lead pool (system columns)
     'stage_changed_at', 'is_in_lead_pool', 'lead_pool_reason', 'lead_pool_at',
-    'pull_justification', 'pull_requested_at', 'pull_approved_by', 'pull_approved_at', 'pull_status',
+    'pull_justification', 'pull_requested_at', 'pull_requested_by', 'pull_approved_by', 'pull_approved_at', 'pull_status',
     // join result aliases — not real DB columns, must be excluded from custom fields
     'assigned_profile',
     // company prefix (PT/CV/Mr./Mrs./Ms.) — stored separately from name
