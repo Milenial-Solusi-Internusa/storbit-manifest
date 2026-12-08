@@ -430,6 +430,26 @@ Status headline = **`sp_orders.status`**, **fact-derived** via `sp_recompute_sta
 
 ---
 
+## SP Expiry Reminder (SP mendekati/lewat tenggat kirim) — Edge Function (LIVE + TERJADWAL harian 07:00 WIB)
+
+Edge Function **`sp-expiry-reminder`** (`supabase/functions/sp-expiry-reminder/index.ts`, 553 baris) — alert email harian untuk SP Storbit berstatus **`pending_open`** (DRAFT/CONFIRMED/MENUNGGU_STOK/PICKING/PACKED — "belum terkirim", kategori yang SAMA dipakai kartu "Lewat Tenggat Kirim" Dashboard Storbit di atas) yang mendekati atau sudah lewat **`expired_date`** (tenggat WAJIB KIRIM, redefinisi 18 Agu 2026). Dikerjakan di branch `feat/sp-expiry-reminder`; migrasi + deploy EF + pemasangan cron dieksekusi MANUAL oleh Den (bukan Claude Code).
+
+**Sumber data — RPC `get_sp_expiry_candidates()`** (§5 `03_DATA_MODEL.md`; `SECURITY INVOKER STABLE`, tanpa parameter): mengembalikan SEMUA SP `pending_open`, `expired_date` dari **`MIN(sp_items.expired_date)`** (bukan header `sp_orders.expired_date`) — sengaja mencerminkan sumber `get_storbit_dashboard_stats`/`get_storbit_sp_drilldown` supaya reminder tidak diam-diam menyimpang dari apa yang ditampilkan dashboard. RPC TIDAK memfilter jendela tanggal apa pun — seluruh windowing dihitung di Edge Function (JS), bukan SQL, **supaya "hari ini" selalu Asia/Jakarta** (`Intl.DateTimeFormat`), bukan `CURRENT_DATE` Postgres yang UTC — kelas bug yang sama dengan `08_TECH_DEBT.md` TD-264 (`mark_delivery_delivered`).
+
+**Aturan tahap (keputusan Den, berbasis AMBANG, bukan hari persis):** untuk setiap SP, `hari_sisa = expired_date − hari_ini_WIB`; tahap PALING MENDESAK yang terpenuhi — `hari_sisa≤0` → **LEWAT**, `≤1` → **H-1**, `≤3` → **H-3**, `≤7` → **H-7**. Tahap itu diupayakan terkirim lewat email (`status='sent'`); tahap-tahap LEBIH RINGAN yang otomatis ikut terpenuhi dicatat `status='skipped'` (tidak dikirim, supaya tidak dievaluasi ulang besok). SP dengan sisa >7 hari tidak mendapat tahap apa pun hari itu (nol baris ditulis).
+
+**Dedup & anti kirim-dobel (tabel `sp_expiry_reminder_log`, `03_DATA_MODEL.md`):** seluruh baris (sent+skipped) di-upsert SEKALIGUS dengan `ON CONFLICT (sp_order_id, tahap, expired_date) DO NOTHING RETURNING *` — hanya baris benar-benar baru yang jadi isi email hari itu. Kalau Resend gagal mengirim, baris `sent` yang BARU diklaim (bukan yang lama) DIHAPUS lagi supaya run besok mencoba ulang; baris `skipped` tidak pernah dihapus. **UNIQUE termasuk `expired_date`** — perpanjangan tenggat SP membuka kembali tahap yang sudah tercatat untuk tenggat lama (dedup tidak "mengunci" SP selamanya begitu sekali dikirim, hanya untuk tenggat yang sama).
+
+**Isi email:** ringkasan per tahap + daftar SP (link ke Detail SP `/logistics-warehouse/warehouse/sales-order/:customerId/:spNo`) + rincian maksimal 5 baris barang per SP (SKU/nama/qty/qty terkirim, dari `sp_items`) — kegagalan ambil rincian barang TIDAK menahan pengiriman email. Tampilan mengikuti "Nexus Design System Core 1.64.0" — ⚠️ **ini TOKEN EMAIL, hidup di file EF sendiri, BUKAN palet sage internal aplikasi** (keputusan brand 19 Sep 2026 soal aplikasi internal tidak berlaku ke email ini; nama mirip tapi beda cakupan, jangan tertukar). Dua mode uji lewat query param: `?dry_run=true` (hitung & tampilkan breakdown, nol tulis/kirim) dan `?skip_log=true` (kirim sungguhan, tidak menulis ke tabel dedup produksi).
+
+**Jadwal (migrasi TERPISAH `20261208000006_sp_expiry_reminder_cron.sql`, sengaja dipisah dari migrasi RPC+tabel supaya jadwal bisa dipasang BELAKANGAN, setelah EF dideploy & diuji manual):** job **`sp-expiry-reminder-harian`**, `0 0 * * *` (00:00 UTC = **07:00 WIB**), panggil EF via `net.http_post` dengan Bearer dari secret Vault **`aging_pipeline_key`** — **secret yang SUDAH ADA, dipakai ulang** (sama dengan `aging-pipeline`/`bnf-overdue-reminder`/`notify-sp-milestone` di atas, BUKAN secret baru). LIVE production 9 Des 2026 via SQL Editor; isi `cron.job.command`-nya diverifikasi doc-keeper byte-for-byte identik dengan file migrasi (termasuk `timeout_milliseconds := 15000`).
+
+**Penerima:** daftar email dari secret `SP_EXPIRY_RECIPIENTS` (dipisah koma) — **bukan berdasarkan role** (beda dari `notify-sp-milestone`); nilai secret tidak dicatat di dokumen.
+
+⚠️ **Status tes:** tidak dilaporkan ke doc-keeper — jangan diklaim lolos `dry_run`/`skip_log`/pengiriman sungguhan sampai ada laporan eksplisit. Detail: `PROGRESS.md` 2026-12-09 · `03_DATA_MODEL.md` entri `sp_expiry_reminder_log`/`sp_expiry_reminder_runs` + RPC `get_sp_expiry_candidates` · `08_TECH_DEBT.md` TD-256 (catatan susulan, header migrasi basi) + TD-349.
+
+---
+
 ## Inventory Flow
 
 ```

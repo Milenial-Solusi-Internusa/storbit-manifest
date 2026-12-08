@@ -6,8 +6,7 @@
 --            sebelum migrasi CRON terpisah (20261208000006) dijalankan —
 --            migrasi INI (RPC + tabel) aman dijalankan lebih dulu, tidak
 --            memasang net.http_post apa pun.
--- Status:    DRAFT — belum dijalankan di staging maupun production.
---            Dijalankan MANUAL oleh Den.
+-- Status:    sudah diterapkan di production 8 Des 2026 via SQL Editor.
 --
 -- CATATAN DESAIN (keputusan Den 8 Des 2026):
 --  - "belum terkirim" = status IN pending_open (DRAFT/CONFIRMED/
