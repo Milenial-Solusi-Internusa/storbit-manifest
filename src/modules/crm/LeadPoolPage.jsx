@@ -7,7 +7,7 @@ import { useState, useEffect, useCallback, useMemo } from 'react';
 import { Search, Archive, ArrowRight, Loader2, X } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../contexts/useAuth';
-import { isAllEntities as isAllEntitiesRole, isSalesOnly as isSalesOnlyRole } from '../../lib/roles';
+import { isAllEntities as isAllEntitiesRole } from '../../lib/roles';
 import { prevActiveStage } from './DealPanels';
 
 const C = {
@@ -96,9 +96,8 @@ function PullModal({ account, onClose, onSubmit }) {
 }
 
 export default function LeadPoolPage({ showToast }) {
-  const { profile, erpRole, user, erpRoles } = useAuth();
+  const { profile, user, erpRoles } = useAuth();
   const isAllEntities = isAllEntitiesRole(erpRoles);
-  const isSalesOnly = isSalesOnlyRole(erpRole);
 
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -125,7 +124,13 @@ export default function LeadPoolPage({ showToast }) {
       .eq('is_in_lead_pool', true)
       .is('deleted_at', null);
     if (!isAllEntities) query = query.eq('company_id', profile.company_id);
-    if (isSalesOnly) query = query.or(`assigned_to.eq.${profile.id},created_by.eq.${profile.id}`);
+    // Pembatasan "akun milikku saja" diserahkan ke RLS (accounts_read_free_agent_sales
+    // + prospects_read) — dulu ada filter .or(assigned_to/created_by) di sini utk
+    // isSalesOnly, tapi itu menyembunyikan Free Agent (assigned_to NULL, bukan milik
+    // siapa pun) dari sales SEBELUM sempat tiba di RLS. RLS sendiri sudah membedakan
+    // "sales lihat akun miliknya" vs "sales lihat Free Agent di pool" vs "akun milik
+    // sales lain tetap tersembunyi" — filter client-side di sini cuma duplikat yang
+    // salah untuk kasus Free Agent.
 
     query.order('lead_pool_at', { ascending: false }).limit(1000).then(({ data, error }) => {
       if (cancelled) return;
@@ -134,7 +139,7 @@ export default function LeadPoolPage({ showToast }) {
       setLoading(false);
     });
     return () => { cancelled = true; };
-  }, [profile?.id, profile?.company_id, isAllEntities, isSalesOnly, showToast, reloadKey]);
+  }, [profile?.id, profile?.company_id, isAllEntities, showToast, reloadKey]);
 
   useEffect(() => { setPage(0); }, [search]);
 
@@ -170,19 +175,22 @@ export default function LeadPoolPage({ showToast }) {
     }
   }, [profile, user]);
 
+  // Lewat RPC (bukan UPDATE langsung) — prospects_update tidak punya klausa utk
+  // akun tanpa pemilik, jadi UPDATE langsung akan cocok nol baris utk sales yang
+  // bukan manager/bukan pembuat lead (gagal SENYAP, lihat 03_DATA_MODEL.md gotcha
+  // #34 utk kelas bug ini). RPC melempar RAISE EXCEPTION yang jelas kalau ditolak —
+  // error di bawah SELALU berasal dari exception itu, bukan dari 0-baris-ter-update.
   const submitPull = useCallback(async (account, justification) => {
-    const { error } = await supabase.from('accounts').update({
-      pull_justification: justification,
-      pull_requested_at: new Date().toISOString(),
-      pull_requested_by: profile.id,
-      pull_status: 'pending',
-    }).eq('id', account.id);
-    if (error) { showToast?.('Failed to send request: ' + error.message, 'error'); return false; }
+    const { error } = await supabase.rpc('request_lead_pool_pull', {
+      p_account_id: account.id,
+      p_justification: justification,
+    });
+    if (error) { showToast?.(error.message || 'Failed to send request.', 'error'); return false; }
     await notifyManagers(account, justification);
     showToast?.(`Claim request for "${account.name}" sent to the manager`, 'success');
     refetch();
     return true;
-  }, [profile, showToast, notifyManagers, refetch]);
+  }, [showToast, notifyManagers, refetch]);
 
   return (
     <div style={{ fontFamily: "'Inter',system-ui,sans-serif", color: C.ink }}>
