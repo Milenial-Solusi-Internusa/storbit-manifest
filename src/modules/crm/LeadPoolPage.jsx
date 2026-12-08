@@ -3,7 +3,7 @@
 // `aging-pipeline`, kolom accounts.is_in_lead_pool=true). Sales bisa request
 // "Tarik ke Pipeline" dengan justifikasi → pull_status='pending' → menunggu
 // approval manager (LeadPoolApprovalPage). Visibility per-sales via RLS.
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Search, Archive, ArrowRight, Loader2, X } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../contexts/useAuth';
@@ -104,51 +104,72 @@ export default function LeadPoolPage({ showToast }) {
   const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(0);
+  // Total yang cocok filter pencarian SAAT INI (dari RPC, dipakai footer
+  // "Showing X-Y of Z" + pagination) — BEDA dari poolTotal di bawah.
+  const [filteredTotal, setFilteredTotal] = useState(0);
+  // Total SELURUH pool tanpa pencarian (header "N prospect") — query ringan
+  // terpisah, dipanggil ulang hanya saat company/reloadKey berubah, BUKAN
+  // tiap pencarian/pindah halaman.
+  const [poolTotal, setPoolTotal] = useState(null);
   const [pullTarget, setPullTarget] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
   const refetch = useCallback(() => setReloadKey((k) => k + 1), []);
 
   useEffect(() => {
-    const t = setTimeout(() => setSearch(searchInput.trim().toLowerCase()), 300);
+    const t = setTimeout(() => setSearch(searchInput.trim()), 300);
     return () => clearTimeout(t);
   }, [searchInput]);
 
+  useEffect(() => { setPage(0); }, [search]);
+
+  // Header "N prospect" — total pool tanpa filter pencarian. Server-side
+  // (`{count:'exact', head:true}`, pola yang sama dengan KPI "Prospect
+  // Aktif" di CRMDashboardPage.jsx), nol baris data ikut diunduh.
+  useEffect(() => {
+    if (!profile?.id) return undefined;
+    if (!isAllEntities && !profile?.company_id) return undefined;
+    let cancelled = false;
+    let countQuery = supabase
+      .from('accounts')
+      .select('id', { count: 'exact', head: true })
+      .eq('is_in_lead_pool', true)
+      .is('deleted_at', null);
+    if (!isAllEntities) countQuery = countQuery.eq('company_id', profile.company_id);
+    countQuery.then(({ count, error }) => {
+      if (cancelled) return;
+      if (error) { console.error('[lead-pool] pool count failed:', error.message); return; }
+      setPoolTotal(count ?? 0);
+    });
+    return () => { cancelled = true; };
+  }, [profile?.id, profile?.company_id, isAllEntities, reloadKey]);
+
+  // Daftar + pencarian + pagination — lewat RPC server-side
+  // `lead_pool_search` (bukan lagi `.limit(1000)` + filter client-side, yang
+  // memotong baris TERLAMA dari pool begitu pool >1000 baris — lihat
+  // migrasi 20261208000004). Pembatasan "akun milikku saja" diserahkan ke
+  // RLS (accounts_read_free_agent_sales + prospects_read, SECURITY INVOKER
+  // di dalam RPC) — bukan filter client-side, supaya Free Agent tidak
+  // tersembunyi SEBELUM sempat tiba di RLS.
   useEffect(() => {
     if (!profile?.id) return undefined;
     if (!isAllEntities && !profile?.company_id) return undefined;
     let cancelled = false;
     setLoading(true);
-    let query = supabase
-      .from('accounts')
-      .select('id, name, pipeline_stage, lead_pool_reason, lead_pool_at, pull_status, pull_justification, assigned_to, assigned_profile:profiles!prospects_assigned_to_fkey(full_name)')
-      .eq('is_in_lead_pool', true)
-      .is('deleted_at', null);
-    if (!isAllEntities) query = query.eq('company_id', profile.company_id);
-    // Pembatasan "akun milikku saja" diserahkan ke RLS (accounts_read_free_agent_sales
-    // + prospects_read) — dulu ada filter .or(assigned_to/created_by) di sini utk
-    // isSalesOnly, tapi itu menyembunyikan Free Agent (assigned_to NULL, bukan milik
-    // siapa pun) dari sales SEBELUM sempat tiba di RLS. RLS sendiri sudah membedakan
-    // "sales lihat akun miliknya" vs "sales lihat Free Agent di pool" vs "akun milik
-    // sales lain tetap tersembunyi" — filter client-side di sini cuma duplikat yang
-    // salah untuk kasus Free Agent.
-
-    query.order('lead_pool_at', { ascending: false }).limit(1000).then(({ data, error }) => {
+    supabase.rpc('lead_pool_search', {
+      p_company_id: isAllEntities ? null : profile.company_id,
+      p_keyword: search || null,
+      p_page: page + 1,
+      p_page_size: PAGE_SIZE,
+    }).then(({ data, error }) => {
       if (cancelled) return;
-      if (error) { showToast?.('Failed to load lead pool: ' + error.message, 'error'); setRows([]); }
-      else setRows(data || []);
+      if (error) { showToast?.('Failed to load lead pool: ' + error.message, 'error'); setRows([]); setFilteredTotal(0); }
+      else { setRows(data || []); setFilteredTotal(data?.[0]?.total_count ?? 0); }
       setLoading(false);
     });
     return () => { cancelled = true; };
-  }, [profile?.id, profile?.company_id, isAllEntities, showToast, reloadKey]);
+  }, [profile?.id, profile?.company_id, isAllEntities, page, search, showToast, reloadKey]);
 
-  useEffect(() => { setPage(0); }, [search]);
-
-  const filtered = useMemo(() => rows.filter(r => {
-    if (!search) return true;
-    return [r.name, r.assigned_profile?.full_name].filter(Boolean).join(' ').toLowerCase().includes(search);
-  }), [rows, search]);
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const pageRows = filtered.slice(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE);
+  const totalPages = Math.max(1, Math.ceil(filteredTotal / PAGE_SIZE));
 
   // Notify manager/supervisor (via user_roles — profiles.role dormant). Best-effort.
   const notifyManagers = useCallback(async (account, justification) => {
@@ -200,7 +221,7 @@ export default function LeadPoolPage({ showToast }) {
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
           <h1 style={{ fontFamily: "'Montserrat',sans-serif", fontSize: 24, fontWeight: 800, color: C.navy, margin: 0, letterSpacing: '-.4px' }}>Lead Pool</h1>
-          <p style={{ fontSize: 13.5, color: C.inkSoft, margin: '4px 0 0' }}>Prospect ter-aging menunggu di-tarik kembali · {loading ? '…' : `${rows.length} prospect`}</p>
+          <p style={{ fontSize: 13.5, color: C.inkSoft, margin: '4px 0 0' }}>Prospect ter-aging menunggu di-tarik kembali · {poolTotal === null ? '…' : `${poolTotal} prospect`}</p>
         </div>
       </div>
 
@@ -211,7 +232,7 @@ export default function LeadPoolPage({ showToast }) {
             style={{ width: '100%', padding: '9px 12px 9px 34px', borderRadius: 10, border: `1px solid ${C.line}`, background: C.surface, fontSize: 13.5, color: C.ink, outline: 'none' }} />
         </div>
         <span style={{ marginLeft: 'auto', fontSize: 12.5, color: C.inkFaint }}>
-          {loading ? '' : `Showing ${filtered.length === 0 ? 0 : page * PAGE_SIZE + 1}–${Math.min((page + 1) * PAGE_SIZE, filtered.length)} of ${filtered.length}`}
+          {loading ? '' : `Showing ${filteredTotal === 0 ? 0 : page * PAGE_SIZE + 1}–${Math.min((page + 1) * PAGE_SIZE, filteredTotal)} of ${filteredTotal}`}
         </span>
       </div>
 
@@ -230,11 +251,11 @@ export default function LeadPoolPage({ showToast }) {
                 <tr><td colSpan={7} style={{ padding: '48px 14px', textAlign: 'center', color: C.inkFaint }}>
                   <Loader2 size={18} style={{ animation: 'spin 1s linear infinite', verticalAlign: 'middle' }} /> &nbsp;Loading lead pool…
                 </td></tr>
-              ) : pageRows.length === 0 ? (
+              ) : rows.length === 0 ? (
                 <tr><td colSpan={7} style={{ padding: '48px 14px', textAlign: 'center', color: C.inkFaint }}>
                   {search ? 'No matching prospects.' : 'No prospects in the lead pool yet.'}
                 </td></tr>
-              ) : pageRows.map(r => {
+              ) : rows.map(r => {
                 const canPull = !r.pull_status || r.pull_status === 'rejected';
                 return (
                   <tr key={r.id} style={{ borderBottom: `1px solid ${C.lineSoft}` }}>
@@ -242,7 +263,7 @@ export default function LeadPoolPage({ showToast }) {
                     <td style={{ padding: '10px 14px', color: C.inkSoft }}>{STAGE_LABEL[String(r.pipeline_stage || '').toUpperCase()] || r.pipeline_stage || '—'}</td>
                     <td style={{ padding: '10px 14px', color: C.inkSoft, maxWidth: 240 }}>{r.lead_pool_reason || '—'}</td>
                     <td style={{ padding: '10px 14px', color: C.inkSoft, whiteSpace: 'nowrap' }}>{fmtDate(r.lead_pool_at)}</td>
-                    <td style={{ padding: '10px 14px', color: C.inkSoft }}>{r.assigned_profile?.full_name || '—'}</td>
+                    <td style={{ padding: '10px 14px', color: C.inkSoft }}>{r.assigned_sales_name || '—'}</td>
                     <td style={{ padding: '10px 14px' }}><PullBadge status={r.pull_status} /></td>
                     <td style={{ padding: '10px 14px', textAlign: 'right', whiteSpace: 'nowrap' }}>
                       {r.pull_status === 'pending' ? (
@@ -263,7 +284,7 @@ export default function LeadPoolPage({ showToast }) {
           </table>
         </div>
 
-        {!loading && filtered.length > PAGE_SIZE && (
+        {!loading && filteredTotal > PAGE_SIZE && (
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 10, padding: '12px 16px', borderTop: `1px solid ${C.line}` }}>
             <button onClick={() => setPage(p => Math.max(0, p - 1))} disabled={page === 0} style={pgBtn(page === 0)}>‹ Prev</button>
             <span style={{ fontSize: 12.5, color: C.inkSoft }}>Hal {page + 1} / {totalPages}</span>
