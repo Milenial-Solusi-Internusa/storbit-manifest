@@ -16,7 +16,14 @@
 --            ini, jadi LEFT JOIN eksplisit di bawah berperilaku identik.
 --            Nol dependency ke migrasi 20261208000001-000003 (keduanya soal
 --            kolom pull_*/policy/RPC pull-request, tidak disentuh di sini).
--- Status:    BELUM DIJALANKAN di mana pun (ditulis 8 Des 2026).
+-- Status:    LIVE staging (oovmlhilhqzejnawqkvt) DAN production
+--            (untmpqceexwxzuhlmyrg) -- dijalankan & diverifikasi Den 8 Des
+--            2026. Dites DI PRODUCTION: pencarian "tpi" menemukan PT TPI
+--            Manufacturing (akun yang sebelumnya tak pernah termuat karena
+--            batas `.limit(1000)` lama); penelusuran seluruh halaman pool
+--            (±48 halaman di 1.196 baris) nol duplikat/nol baris terlewat --
+--            membuktikan `lead_pool_at DESC, id DESC` sebagai penentu urutan
+--            kedua bekerja seperti dirancang.
 -- RELEASE-PACKAGE:  launching — src/modules/crm/LeadPoolPage.jsx (commit
 --                   yang sama) memanggil RPC ini lewat
 --                   `supabase.rpc('lead_pool_search', …)` untuk SETIAP

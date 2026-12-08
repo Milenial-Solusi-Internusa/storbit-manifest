@@ -123,6 +123,34 @@ Detail: `CLAUDE.md` §Recent Changes (8 Des 2026, entri kedua) · `03_DATA_MODEL
 
 Detail: `CLAUDE.md` §Recent Changes (8 Des 2026, entri ketiga) · `08_TECH_DEBT.md` TD-353 · `04_ROLE_PERMISSION_MATRIX.md` §5 butir 16.
 
+### Lead Pool kena batas 1000 baris — pagination & search server-side lewat RPC baru `lead_pool_search`, kini LIVE staging DAN production — dikerjakan di branch `fix/lead-pool-server-pagination`, lanjutan unit kerja Lead Pool hari yang sama
+
+> **Sifat.** Satu migrasi SQL baru (RPC `SECURITY INVOKER`, **LIVE staging DAN production, dijalankan & diverifikasi Den 8 Des 2026**) + satu file FE (`LeadPoolPage.jsx`). Sudah dites di production (lihat di bawah) — beda dari ketiga unit kerja Lead Pool sebelumnya hari ini yang migrasinya belum jalan di lingkungan mana pun.
+
+**Gejala production.** Tab Lead Pool menampilkan "1000 prospect" padahal pool berisi 1.196 akun (1.010 Free Agent, 186 berpemilik). Pencarian "tpi" tidak menemukan PT TPI Manufacturing (`aeea74dd-364d-49c2-9075-f1ecaeb0f770`, `lead_pool_at` 2026-07-23) walau datanya ada di database.
+
+**Akar.** `LeadPoolPage.jsx` memuat SELURUH pool sekaligus lewat `.order('lead_pool_at', {ascending:false}).limit(1000)`, lalu pencarian + pagination dilakukan 100% client-side di atas array yang sudah terpotong. Begitu pool >1000 baris, baris TERLAMA (urutan DESC) tidak pernah ikut termuat — "N prospect" (dulu `rows.length`) dan "Showing X-Y of Z" (dulu `filtered.length`) dua-duanya dihitung dari array yang sudah terpotong, bukan total sungguhan.
+
+**Fix.** Migrasi `20261208000004_lead_pool_search_rpc.sql` — RPC baru `lead_pool_search(p_company_id, p_keyword, p_page, p_page_size)`, `SECURITY INVOKER` (BUKAN DEFINER) — sengaja, supaya RLS pemanggil (`prospects_read` + `accounts_read_free_agent_sales`) berlaku apa adanya di dalam RPC ini; nol perubahan siapa-bisa-lihat-apa, RPC ini hanya mengubah CARA baris yang sudah boleh dilihat itu diambil (per halaman, bukan sekaligus 1000). Desain:
+- Nama sales (`assigned_sales_name`) di-LEFT-JOIN eksplisit dari `profiles` lewat `accounts.assigned_to` — SUMBER YANG SAMA dengan yang sudah dipakai FE hari ini (`assigned_profile:profiles!prospects_assigned_to_fkey(full_name)`, join via `assigned_to`), BUKAN kolom mentah `accounts.assigned_profile` yang nol trigger sinkron (`03_DATA_MODEL.md` gotcha #44). LEFT JOIN (bukan INNER) wajib supaya Free Agent (`assigned_to IS NULL`, nol baris `profiles` yang cocok) tetap muncul di hasil pencarian nama prospect.
+- Urutan `lead_pool_at DESC, id DESC` — wajib dua kolom. 959 akun dilepas BERSAMAAN 4 Des 2026 (`lead_pool_at` identik untuk banyak baris) — urutan satu-kolom akan membuat OFFSET-based pagination menghasilkan baris dobel/terlewat tiap kali Postgres memilih urutan berbeda untuk nilai `lead_pool_at` yang sama.
+- `p_keyword` di-escape manual (`\`→`\\`, `%`→`\%`, `_`→`\_`) + `ILIKE … ESCAPE '\'` — mencegah pencarian yang mengandung `%`/`_` (keduanya wildcard ILIKE) dari berperilaku tak terduga.
+- `p_page`/`p_page_size` di-clamp (`page` minimal 1; `page_size` 1-200).
+- `count(*) OVER()` mengembalikan total baris yang cocok semua filter termasuk `p_keyword` — dipakai FE untuk "Showing X-Y of Z". Angka "N prospect" di header TIDAK dari RPC ini — tetap query `{count:'exact', head:true}` terpisah tanpa `p_keyword` (pola yang sudah dipakai `CRMDashboardPage.jsx` untuk KPI "Prospect Aktif"), dipanggil ulang hanya saat company/reloadKey berubah.
+- Filter `company_id`: RPC menerima `p_company_id` (nullable) alih-alih menghitung `isAllEntities` sendiri — logika "kapan filter company_id" TETAP di FE, RPC hanya menjalankan apa yang dikirim; terpisah dari scoping RLS company (`get_user_company_ids()`) yang tetap berlaku independen di `prospects_read`.
+
+`LeadPoolPage.jsx` memanggil RPC per halaman alih-alih `.limit(1000)`. Debounce pencarian 300ms + reset ke halaman 1 saat keyword berubah + pola `cancelled`-flag untuk mengabaikan hasil yang datang terlambat — semuanya dipertahankan dari kode lama. Kolom tabel, badge, urutan tampil, dan `submitPull`/tombol "Tarik ke Pipeline" TIDAK disentuh.
+
+**Verifikasi di production** *(laporan Den, 8 Des 2026)*: pencarian "tpi" menemukan PT TPI Manufacturing. Penelusuran seluruh halaman pool (±48 halaman di 1.196 baris) nol duplikat/nol baris terlewat — membuktikan `id DESC` sebagai penentu urutan kedua bekerja seperti dirancang.
+
+**Audit lanjutan — tempat lain yang masih memakai pola `.limit(1000)` + filter client-side yang sama (dilaporkan, belum diperbaiki).** Audit baca-kode (nol query DB) menemukan pola identik (muat sampai 1000 baris TANPA `.range()`/`count:'exact'`, pencarian/filter 100% client-side di atas array yang bisa terpotong) di enam lokasi lain — `CustomerListPage.jsx` (prioritas tertinggi: populasi `free_agent` saja sudah ±1.010 akun) + empat picker akun form (`DcMasterPage.jsx`, `ActivitiesPage.jsx`, `CRMDashboardPage.jsx`, dua picker di `InquiryFormPage.jsx`) + `useProducts.js` (tabel produk, instance di tabel berbeda). `ProspectListPage.jsx` sudah benar (`.range()` + `{count:'exact'}` + `.ilike()` server-side) — dijadikan pola rujukan, bukan dicatat sebagai TD. Dicatat sebagai **TD-354** (MEDIUM, satu TD untuk seluruh kelas ini, lihat rincian severity per-lokasi di baris TD-nya) — detail lengkap di `08_TECH_DEBT.md`.
+
+**Verifikasi gate.** `npm run build` (dijalankan ulang doc-keeper): clean, **3.017 modul = baseline** (kode `LeadPoolPage.jsx`/migrasi sudah di `main` sebelum sesi ini, sesi ini hanya menyunting header migrasi + dokumen). Nol migrasi lain disentuh.
+
+**Register:** +TD-354 (MEDIUM, OPEN). NOL status TD lain berubah, NOL gotcha/Keputusan Terbuka baru.
+
+Detail: `CLAUDE.md` §Recent Changes (8 Des 2026, entri keempat) · `08_TECH_DEBT.md` TD-354 · `supabase/migrations/20261208000004_lead_pool_search_rpc.sql`.
+
 ## 2026-09-29
 
 ### Rekonsiliasi AR Storbit tahap 6–8 (koreksi data produksi) + PPh 23 yang tampil di form pembayaran ikut tersimpan — dikerjakan di branch `fix/pph-prefill-save` (kode) + tiga berkas migrasi koreksi data (LIVE produksi) — ⛔ struktur DB berubah satu titik (constraint `journal_entries_reference_type_check` diperluas 28 Sep), `schema_snapshot.sql` **BASI**; NOL tes runtime browser untuk perbaikan FE-nya
