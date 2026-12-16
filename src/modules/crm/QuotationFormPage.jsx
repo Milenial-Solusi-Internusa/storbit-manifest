@@ -192,8 +192,16 @@ function Field({ label, req, children, full }) {
 // Konsekuensi struktural yang DISENGAJA: satu inquiry = satu quotation_no.
 // Quotation KEDUA dari inquiry yang sama akan menabrak UNIQUE (quotation_no,
 // revision) — itu memang jalur yang benar, karena yang kedua seharusnya
-// REVISI, bukan quotation baru. Guard di `dupActiveQuotation` mencegah user
-// sampai ke sana, dan handler 23505 di handleSave menangkap sisanya.
+// REVISI, bukan quotation baru. Guard di `dupActive` mencegah user sampai ke
+// sana, dan handler 23505 di handleSave menangkap sisanya.
+//
+// UNIQUE-nya TIDAK melibatkan inquiry_id/company_id — dua inquiry BERBEDA
+// bisa menurunkan nomor yang SAMA (kasus nyata: quotation dibuat dari satu
+// inquiry, lalu di mode edit inquiry-nya diganti via dropdown, sehingga
+// inquiry_id berubah tapi quotation_no lama tetap melekat — lihat Task 3,
+// 15 Des 2026). handleSave membedakan collision di INQUIRY SENDIRI (blokir,
+// arahkan ke revisi) dari collision LINTAS inquiry (retry otomatis dengan
+// sufiks -ALT2, -ALT3, dst — lihat blok CREATE di handleSave).
 //
 // Efek samping: baris 'QUO' di document_sequences jadi dorman. Tidak di-drop
 // (tak berbahaya), tapi jangan dikira rusak.
@@ -533,7 +541,15 @@ export default function QuotationFormPage({ onBack, showToast, quotation = null,
       .in('status', ['OPEN', 'IN_REVIEW'])
       .is('deleted_at', null)
       .order('created_at', { ascending: false })
-      .then(({ data }) => setInquiries(data || []));
+      .then(({ data }) => {
+        const fresh = data || [];
+        const freshIds = new Set(fresh.map(i => i.id));
+        // Jangan timpa entri yang sudah di-inject oleh effect lain (quotation
+        // sedang di-edit, atau prefill PRF/Deal) — fetch ini cuma memuat status
+        // OPEN/IN_REVIEW, jadi entri non-OPEN WAJIB bertahan lewat race ini,
+        // siapa pun (fetch ini atau effect inject) yang resolve belakangan.
+        setInquiries(list => [...fresh, ...list.filter(i => !freshIds.has(i.id))]);
+      });
 
     supabase.from('payment_terms').select('id, name')
       .eq('company_id', profile.company_id).is('deleted_at', null)
@@ -618,6 +634,27 @@ export default function QuotationFormPage({ onBack, showToast, quotation = null,
       });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isEdit, quotation?.id]);
+
+  // ── Edit mode — pastikan dropdown Inquiry (dikunci, lihat JSX di bawah) tetap
+  // menampilkan nilainya, bukan blank. Dropdown dasar (baris ~535) hanya memuat
+  // status OPEN/IN_REVIEW — begitu quotation dibuat, inquiry-nya biasanya sudah
+  // QUOTED (trigger trg_inquiry_quoted) sehingga TAK ADA di daftar itu. Pola
+  // identik inject PRF-prefill/inquiry-prefill di bawah: resolve by id, inject
+  // ke `inquiries` bila belum ada opsinya. Race dengan fetch dasar ditutup di
+  // callback fetch dasar itu sendiri (merge, bukan replace — lihat komentar di sana).
+  useEffect(() => {
+    if (!isEdit || !quotation?.inquiry_id) return;
+    let cancelled = false;
+    supabase.from('inquiries')
+      .select('id, inquiry_no, status, prospect:accounts!inquiries_prospect_id_fkey(id, name), customer:accounts!inquiries_customer_id_fkey(id, name)')
+      .eq('id', quotation.inquiry_id)
+      .maybeSingle()
+      .then(({ data: inq }) => {
+        if (cancelled || !inq) return;
+        setInquiries(list => (list.some(i => i.id === inq.id) ? list : [inq, ...list]));
+      });
+    return () => { cancelled = true; };
+  }, [isEdit, quotation?.inquiry_id]);
 
   // ── Duplicate mode — prefill a NEW (create) quotation from a source row ──────
   // Copies header + line items from `duplicateFrom`, but stays in CREATE mode so
@@ -1067,11 +1104,25 @@ export default function QuotationFormPage({ onBack, showToast, quotation = null,
         // ── Guard: quotation.id must exist ────────────────────────────
         if (!quotation?.id) throw new Error('Quotation ID not found — cannot update.');
 
+        // ── Guard: inquiry tidak boleh berbeda dari baris yang dimuat ──────
+        // Dropdown Inquiry sudah dikunci (disabled) di JSX saat isEdit — ini
+        // jaring terakhir, defense-in-depth. Payload yang inquiry_id-nya beda
+        // TIDAK PERNAH dikirim ke RPC save_quotation sama sekali. Akar masalah
+        // yang ditutup: quotation_no hanya diturunkan dari inquiry saat CREATE
+        // (lihat quotationNoFromInquiry di atas); save_quotation tidak pernah
+        // re-derive-nya saat UPDATE, jadi mengganti inquiry lewat edit dulu bisa
+        // melepaskan sebuah quotation_no untuk mengunci slot inquiry yang SALAH
+        // (kasus nyata QUO/MSI/2026/1343 vs INQ/MSI/2026/1340, 15 Des 2026).
+        if ((header.inquiry_id || '') !== (quotation.inquiry_id || '')) {
+          throw new Error('Inquiry cannot be changed on an existing quotation. Create a new quotation for a different inquiry instead.');
+        }
+
         // ── Atomic save via RPC: update header + replace items in one txn ──
         // internal_notes / currency_code / margin_floor are read from the (real)
         // quotation prop, NOT form defaults, so they aren't overwritten by ''/0.
         // exchange_rates (tabel kurs header) punya UI sendiri → dibaca dari header state.
-        // prospect/customer: keep existing unless user re-picked an inquiry.
+        // prospect/customer: SELALU dari quotation yang dimuat (inquiry tak bisa
+        // diganti lewat edit lagi) — selectedInquiry tak pernah terisi di mode ini.
         const p_header = {
           quotation_no:     quotation.quotation_no,
           quote_date:       header.quote_date             || null,
@@ -1123,20 +1174,21 @@ export default function QuotationFormPage({ onBack, showToast, quotation = null,
         }, { id: profile?.id, email: user?.email, role: erpRole, companyId: profile?.company_id });
         showToast?.(submitNow ? 'Quotation di-submit' : 'Quotation updated');
       } else {
-        // ── CREATE new quotation (insert; verify a row came back) ───────
+        // ── CREATE new quotation (insert; verify a row came back; retry with
+        // a disambiguating suffix on cross-inquiry number collision) ───────
         // Nomor diturunkan dari inquiry yang dipilih — nol round-trip tambahan,
         // `inquiries` state sudah membawa inquiry_no di ketiga jalur fetch-nya.
         const selectedInquiry = inquiries.find(i => i.id === header.inquiry_id);
-        const quotation_no = quotationNoFromInquiry(selectedInquiry?.inquiry_no);
+        const baseQuotationNo = quotationNoFromInquiry(selectedInquiry?.inquiry_no);
 
-        const insertPayload = {
+        const buildInsertPayload = (quotation_no) => ({
           quotation_no,
           company_id:       profile.company_id,
           quote_date:       header.quote_date             || null,
           inquiry_id:       header.inquiry_id            || null,
           // prf_id hanya terisi saat form dibuka dari PRF. Konsistensi prf_id ↔
           // inquiry_id dijaga trigger DB trg_quotation_prf_consistency (mismatch →
-          // insert ditolak; qErr di bawah dilempar → toast pesan asli ke user).
+          // insert ditolak; error di bawah dilempar → toast pesan asli ke user).
           prf_id:           header.prf_id                || null,
           // Default 'IDR' = perilaku lama (kolom DB default 'IDR'); non-PRF tak berubah.
           currency_code:    header.currency_code         || 'IDR',
@@ -1169,11 +1221,59 @@ export default function QuotationFormPage({ onBack, showToast, quotation = null,
           cbm:              header.cbm                      || null,
           container_type:   header.container_type           || null,
           container_qty:    header.container_qty !== '' ? Number(header.container_qty) : null,
-        };
+        });
 
-        const { data: quot, error: qErr } = await supabase
-          .from('quotations').insert(insertPayload).select('id').single();
-        if (qErr) throw qErr;
+        // 23505 pada constraint (quotation_no, revision) = bentrok nomor. Bisa
+        // berarti DUA hal berbeda, dan keduanya wajib ditangani beda:
+        //   (a) inquiry INI SENDIRI baru saja dapat quotation (race — tab lain
+        //       atau klik ganda) → user wajib buka quotation itu & buat revisi,
+        //       BUKAN diam-diam dikasih nomor -ALT yang menyamarkan duplikasi.
+        //   (b) nomor dasar sudah dipakai inquiry LAIN (kasus nyata: quotation
+        //       dibuat dari satu inquiry, lalu di mode edit inquiry-nya diganti
+        //       — lihat komentar `quotationNoFromInquiry` di atas) → aman diberi
+        //       nomor alternatif, karena inquiry ini sendiri belum punya apa-apa.
+        // Pembeda: re-cek inquiry INI (bukan nomor-nya) — HANYA sekali, di
+        // percobaan pertama (nomor dasar, sebelum ada sufiks -ALT sama sekali).
+        const isDupNoError = (e) => e?.code === '23505'
+          && /quotations_quotation_no_revision_key/i.test(`${e?.message ?? ''} ${e?.details ?? ''}`);
+
+        let quot = null;
+        let finalQuotationNo = baseQuotationNo;
+        const MAX_ALT_ATTEMPTS = 5; // nomor dasar + kandidat -ALT2 .. -ALT6
+        for (let attempt = 0; attempt <= MAX_ALT_ATTEMPTS; attempt += 1) {
+          finalQuotationNo = attempt === 0 ? baseQuotationNo : `${baseQuotationNo}-ALT${attempt + 1}`;
+          const { data, error } = await supabase
+            .from('quotations').insert(buildInsertPayload(finalQuotationNo)).select('id').single();
+          if (!error) { quot = data; break; }
+          if (!isDupNoError(error)) throw error;
+
+          if (attempt === 0) {
+            const { data: existing } = await supabase
+              .from('quotations')
+              .select('id, quotation_no, revision, status, created_at, deleted_at')
+              .eq('inquiry_id', header.inquiry_id)
+              .is('deleted_at', null)
+              .limit(1000);
+            if (pickActiveQuotation(existing || [])) {
+              showToast?.(
+                'This inquiry already has a quotation with that number. '
+                + 'Open the existing quotation and create a revision instead.',
+                'error',
+              );
+              return;
+            }
+          }
+          // Bukan kasus (a) → lanjut ke kandidat -ALT berikutnya.
+        }
+
+        if (!quot) {
+          showToast?.(
+            'Could not generate a unique quotation number for this inquiry after '
+            + `${MAX_ALT_ATTEMPTS + 1} attempts. Please contact IT.`,
+            'error',
+          );
+          return;
+        }
         if (!quot?.id) throw new Error('Failed to create the quotation — no rows returned (check access permissions).');
 
         const itemRows = baseItemRows().map(r => ({ ...r, quotation_id: quot.id }));
@@ -1184,9 +1284,13 @@ export default function QuotationFormPage({ onBack, showToast, quotation = null,
           action: ACTION_TYPES.CREATE_QUOTATION,
           entityType: ENTITY_TYPES.QUOTATION,
           entityId: quot.id,
-          entityLabel: quotation_no,
+          entityLabel: finalQuotationNo,
         }, { id: profile?.id, email: user?.email, role: erpRole, companyId: profile?.company_id });
-        showToast?.(submitNow ? 'Quotation submitted' : 'Quotation draft saved');
+
+        const altNote = finalQuotationNo !== baseQuotationNo
+          ? ` as ${finalQuotationNo} (base number was already taken by another inquiry)`
+          : '';
+        showToast?.(submitNow ? `Quotation submitted${altNote}` : `Quotation draft saved${altNote}`);
       }
 
       onBack();
@@ -1263,7 +1367,12 @@ export default function QuotationFormPage({ onBack, showToast, quotation = null,
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px 20px' }}>
 
               <Field label="Inquiry" req full>
-                <select value={header.inquiry_id} onChange={handleInquiryChange} style={selStyle}>
+                <select
+                  value={header.inquiry_id}
+                  onChange={handleInquiryChange}
+                  disabled={isEdit}
+                  style={isEdit ? inpStyle({ padding: '0 10px', background: C.surface2, color: C.inkSoft, cursor: 'not-allowed' }) : selStyle}
+                >
                   <option value="">— Select Inquiry —</option>
                   {inquiries.map(inq => (
                     <option key={inq.id} value={inq.id}>
@@ -1272,6 +1381,11 @@ export default function QuotationFormPage({ onBack, showToast, quotation = null,
                     </option>
                   ))}
                 </select>
+                {isEdit && (
+                  <span style={{ fontSize: 11.5, color: C.inkFaint }}>
+                    The inquiry cannot be changed after the quotation is created. Create a new quotation for a different inquiry.
+                  </span>
+                )}
                 {errors.inquiry_id && <span style={{ fontSize: 11.5, color: C.danger }}>{errors.inquiry_id}</span>}
               </Field>
 
