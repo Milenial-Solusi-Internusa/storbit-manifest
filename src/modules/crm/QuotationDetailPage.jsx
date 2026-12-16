@@ -1,11 +1,12 @@
 // src/modules/crm/QuotationDetailPage.jsx
 // Read-only detail view — sectioned table, internal cost/profit (no-print), PDF via @react-pdf/renderer (QuotationPDF)
 import { useState, useEffect, useMemo } from 'react';
-import { ChevronLeft, Edit2, Download, Receipt, Send, Copy, GitBranch, CheckCircle2, XCircle, ClipboardCheck } from 'lucide-react';
+import { ChevronLeft, Edit2, Download, Receipt, Send, Copy, GitBranch, CheckCircle2, XCircle, ClipboardCheck, Trash2 } from 'lucide-react';
 import { pdf } from '@react-pdf/renderer';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../contexts/useAuth';
 import { isManagerOrAbove as isManagerOrAboveRole } from '../../lib/roles';
+import { logAudit, ACTION_TYPES, ENTITY_TYPES } from '../../lib/auditLogger';
 import ConfirmModal from '../../components/ConfirmModal';
 import QuotationPDF from './QuotationPDF';
 import { formatQuotationNo, pickActiveQuotation } from './quotationVersion';
@@ -312,9 +313,28 @@ function RejectReasonModal({ open, quotationNo, saving, onSave, onCancel }) {
   );
 }
 
+// Select dipakai fetch awal DAN refetch setelah Delete Draft gagal (0 baris
+// terubah, lihat handleDeleteDraft) — satu sumber supaya dua tempat ini tidak
+// diam-diam melenceng kalau salah satunya diubah belakangan.
+const QUOTATION_DETAIL_SELECT = `
+  id, quotation_no, revision, status, company_id, service_type, route,
+  created_by, accepted_at, accepted_by, rejection_reason,
+  valid_until, created_at, notes, terms, usd_rate,
+  subtotal, tax_amount, total_amount, payment_terms_id,
+  pricing_done_at, quote_sent_at, discount_pct,
+  inquiry_id, prospect_id, customer_id, internal_notes, quote_date,
+  currency_code, exchange_rates, margin_floor, vat_rate,
+  attention_to, pickup_address, delivery_address, cargo_mode,
+  gw, dimension, cw, cbm, container_type, container_qty,
+  prospect:accounts!quotations_prospect_id_fkey(name, address, city),
+  customer:accounts!quotations_customer_id_fkey(name, address, city, email, phone),
+  inquiry:inquiries!quotations_inquiry_id_fkey(inquiry_no, status),
+  accepted_by_profile:profiles!quotations_accepted_by_fkey(full_name)
+`;
+
 // ─── Main component ───────────────────────────────────────────────────────
 export default function QuotationDetailPage({ quotationId, onBack, onEdit, onDuplicate, showToast }) {
-  const { profile, user, erpRoles } = useAuth();
+  const { profile, user, erpRoles, erpRole } = useAuth();
   const [quot,           setQuot]           = useState(null);
   const [items,          setItems]          = useState([]);
   const [paymentTermName,setPaymentTermName]= useState('');
@@ -339,6 +359,8 @@ export default function QuotationDetailPage({ quotationId, onBack, onEdit, onDup
   const [siblings,   setSiblings]   = useState([]);
   const [actionSaving, setActionSaving] = useState(false);
   const [rejectOpen,   setRejectOpen]   = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting,      setDeleting]      = useState(false);
 
   // ── Effect 1: fetch quotation + items (only re-runs when quotationId changes) ──
   useEffect(() => {
@@ -349,22 +371,9 @@ export default function QuotationDetailPage({ quotationId, onBack, onEdit, onDup
     Promise.all([
       supabase
         .from('quotations')
-        .select(`
-          id, quotation_no, revision, status, company_id, service_type, route,
-          created_by, accepted_at, accepted_by, rejection_reason,
-          valid_until, created_at, notes, terms, usd_rate,
-          subtotal, tax_amount, total_amount, payment_terms_id,
-          pricing_done_at, quote_sent_at, discount_pct,
-          inquiry_id, prospect_id, customer_id, internal_notes, quote_date,
-          currency_code, exchange_rates, margin_floor, vat_rate,
-          attention_to, pickup_address, delivery_address, cargo_mode,
-          gw, dimension, cw, cbm, container_type, container_qty,
-          prospect:accounts!quotations_prospect_id_fkey(name, address, city),
-          customer:accounts!quotations_customer_id_fkey(name, address, city, email, phone),
-          inquiry:inquiries!quotations_inquiry_id_fkey(inquiry_no, status),
-          accepted_by_profile:profiles!quotations_accepted_by_fkey(full_name)
-        `)
+        .select(QUOTATION_DETAIL_SELECT)
         .eq('id', quotationId)
+        .is('deleted_at', null)
         .maybeSingle(),
 
       supabase
@@ -497,6 +506,11 @@ export default function QuotationDetailPage({ quotationId, onBack, onEdit, onDup
      WON menyusul di develop, bukan di hotfix ini. */
   const isInquiryClosedForSubmit = !quot?.inquiry?.status || ['LOST', 'CANCELLED', 'WON'].includes(quot.inquiry.status);
   const canSubmit = canAct && isLatestRevision && quot?.status === 'DRAFT' && !isInquiryClosedForSubmit;
+
+  // ── Delete Draft (TD-356) — gate = persis canAct (cermin RLS quotations_update)
+  // + status DRAFT. Tidak diikat ke isInquiryClosedForSubmit — membuang draft
+  // yang belum pernah dikirim tidak bergantung pada status inquiry-nya.
+  const canDelete = canAct && quot?.status === 'DRAFT';
 
   /* Kurs yang dipakai item (non-IDR) tapi belum ada di tabel kurs header —
      cermin validateSubmit/missingRates di QuotationFormPage.jsx, DIDUPLIKASI
@@ -635,6 +649,52 @@ export default function QuotationDetailPage({ quotationId, onBack, onEdit, onDup
     }
   };
 
+  // ── Delete Draft (TD-356) — soft-delete, DRAFT only. Query sendiri yang
+  // jadi wasit (bukan hanya gate FE `canDelete`): WHERE status='DRAFT' AND
+  // deleted_at IS NULL, lalu .select() untuk tahu PASTI berapa baris benar2
+  // berubah — 0 baris (status sudah berubah / sudah terhapus orang lain,
+  // race) TIDAK dianggap sukses, dan halaman di-refetch supaya status/tombol
+  // yang ditampilkan kembali benar, bukan cuma pesan "reload manual".
+  const handleDeleteDraft = async () => {
+    setDeleting(true);
+    try {
+      const { data, error } = await supabase
+        .from('quotations')
+        .update({ deleted_at: new Date().toISOString(), updated_by: profile.id })
+        .eq('id', quotationId)
+        .eq('status', 'DRAFT')
+        .is('deleted_at', null)
+        .select('id');
+      if (error) throw error;
+      if (!data || data.length === 0) {
+        setConfirmDelete(false);
+        showToast?.('This quotation is no longer a draft and cannot be deleted.', 'error');
+        const { data: fresh } = await supabase
+          .from('quotations')
+          .select(QUOTATION_DETAIL_SELECT)
+          .eq('id', quotationId)
+          .is('deleted_at', null)
+          .maybeSingle();
+        setQuot(fresh || null);
+        return;
+      }
+      logAudit(supabase, {
+        action: ACTION_TYPES.DELETE_QUOTATION,
+        entityType: ENTITY_TYPES.QUOTATION,
+        entityId: quotationId,
+        entityLabel: quot.quotation_no,
+        notes: `status at deletion: ${quot.status}`,
+      }, { id: profile?.id, email: user?.email, role: erpRole, companyId: profile?.company_id });
+      setConfirmDelete(false);
+      showToast?.('Draft quotation deleted');
+      onBack();
+    } catch (err) {
+      showToast?.('Failed to delete draft: ' + err.message, 'error');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   // ── PDF generator — @react-pdf/renderer (vector/text, auto pagination) ──────
   // pdfMode: null (quotation single-currency, PERSIS perilaku lama) atau salah
   // satu 'per_currency' | 'all_idr' | 'all_foreign' (dipilih dari popup, hanya
@@ -730,6 +790,14 @@ export default function QuotationDetailPage({ quotationId, onBack, onEdit, onDup
               style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '8px 16px', borderRadius: 8, border: 'none', background: '#1B4D8A', color: '#fff', fontSize: 13, fontWeight: 700, cursor: 'pointer', boxShadow: '0 2px 8px rgba(20,70,130,.22)' }}
             >
               <Send size={14} /> Send to Customer
+            </button>
+          )}
+          {canDelete && (
+            <button
+              onClick={() => setConfirmDelete(true)}
+              style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '8px 16px', borderRadius: 8, border: `1px solid ${C.dangerBd}`, background: 'none', color: C.danger, fontSize: 13, fontWeight: 700, cursor: 'pointer' }}
+            >
+              <Trash2 size={14} /> Delete Draft
             </button>
           )}
 
@@ -1258,6 +1326,17 @@ export default function QuotationDetailPage({ quotationId, onBack, onEdit, onDup
         variant="info"
         onConfirm={handleSubmit}
         onCancel={() => setConfirmSubmit(false)}
+      />
+
+      <ConfirmModal
+        open={confirmDelete}
+        title="Delete Draft?"
+        message={`Draft ${formatQuotationNo(quot.quotation_no, quot.revision)} will be deleted. This cannot be undone.`}
+        confirmLabel={deleting ? 'Deleting…' : 'Yes, Delete'}
+        cancelLabel="Cancel"
+        variant="danger"
+        onConfirm={handleDeleteDraft}
+        onCancel={() => setConfirmDelete(false)}
       />
 
       {/* `key` mengikutkan `rejectOpen` supaya state lokal modal (isi textarea +
