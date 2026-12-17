@@ -31,6 +31,27 @@
 - **[2026-07-03]** Redesign `SalesOrderPage` (Daftar Pesanan) mengikuti mockup `SalesOrderClean.jsx` — retheme navy/orange, filter bar Status+Periode, baris clickable ke Detail. Commit `dd75c24`.
 - **[2026-07-04]** Quotation: tambah opsi Cargo Mode "Project" (tanpa sub-field khusus) + fitur "If Any" per baris charge (dikecualikan dari semua total). Commit `4ebb436`.
 
+## 2026-12-17
+
+### Lead Pool — empat titik filter FE yang memperlakukan SEMUA akun `is_in_lead_pool=true` sebagai tak-terpilihkan ditutup (3 picker akun form + tombol "Tarik ke Pipeline"); satu titik serupa (KPI count) sengaja dibiarkan — TD-358 (ditutup) + TD-359 (baru, OPEN)
+
+> **Sifat.** Perbaikan bug (bukan fitur baru), FE-only, 4 file disentuh. NOL migrasi/SQL/RLS/DB. NOL data disentuh. **NOL tes runtime browser dilakukan sesi ini** — hanya build + lint yang diverifikasi.
+
+**Latar.** Per keputusan Den 8 Des 2026 (dicatat TD-350…TD-354 / gotcha #44/#45, `08_TECH_DEBT.md`/`03_DATA_MODEL.md`), akun di Lead Pool (`accounts.is_in_lead_pool=true`) yang pemiliknya masih sales aktif (`assigned_to` terisi) dibiarkan tetap dipegang pemiliknya — TIDAK dilepas jadi Free Agent. Sebagian query FE yang ditulis **sebelum** keputusan itu masih memperlakukan SEMUA akun `is_in_lead_pool=true` sebagai tak boleh dipilih/ditarik, padahal pengecualiannya seharusnya cuma berlaku untuk Free Agent BENERAN (`is_in_lead_pool=true` **DAN** `assigned_to IS NULL`). Akibatnya: pemilik akun sendiri pun tidak bisa memilih akunnya di beberapa form, dan tombol "Tarik ke Pipeline" di Lead Pool tetap muncul untuk akun yang sudah ada pemiliknya — padahal pasti ditolak RPC `request_lead_pool_pull` (migrasi `20261208000003`, guard yang menolak pull untuk akun ber-`assigned_to`).
+
+**Perubahan kode (4 file, semua FE-only, NOL perubahan DB/migrasi/RLS):**
+
+1. **`src/modules/crm/InquiryFormPage.jsx`** (~baris 171-177) — dua query picker akun (Prospect & Customer) untuk form New Inquiry. Filter `.eq('is_in_lead_pool', false)` diganti `.or('is_in_lead_pool.eq.false,assigned_to.not.is.null')` — akun ikut muncul di picker KECUALI ia Free Agent beneran (pool=true DAN assigned_to kosong).
+2. **`src/modules/crm/ActivitiesPage.jsx`** (~baris 590-591, dalam `loadFormOptions`) — query picker akun untuk form New Activity. Fix identik.
+3. **`src/modules/crm/CRMDashboardPage.jsx`** (~baris 3349-3350, effect fetch options untuk `AddVisitModal`) — query picker akun untuk form New Sales Visit. Fix identik.
+4. **`src/modules/crm/LeadPoolPage.jsx`** (~baris 259) — variabel `canPull` yang menentukan tampil-tidaknya tombol "Tarik ke Pipeline". Semula `const canPull = !r.pull_status || r.pull_status === 'rejected';` — ditambah syarat `&& !r.assigned_to`. Data row `r` berasal dari RPC `lead_pool_search` (migrasi `20261208000004`) yang SUDAH mengembalikan kolom `assigned_to` (bukan cuma `assigned_sales_name`), jadi fix ini FE-only tanpa perlu ubah RPC — konsisten dengan guard RPC `request_lead_pool_pull` yang sudah menolak pull untuk akun ber-`assigned_to` (gotcha #45 / TD-352).
+
+**Temuan tambahan, DILAPORKAN TAPI TIDAK DITAMBAL sesi ini (di luar scope eksplisit yang diminta — 3 picker + 1 tombol Lead Pool saja):** satu titik lagi dengan pola yang sama — `src/modules/crm/CRMDashboardPage.jsx` baris ~2495, query KPI count "Prospect Aktif" (`{count:'exact', head:true}`, bukan picker, murni angka), juga `.eq('is_in_lead_pool', false)`. Dicatat terpisah sebagai **TD-359** (LOW, OPEN, dipantau) supaya tidak terlupa untuk sesi berikutnya — efeknya KPI "Prospect Aktif" under-count akun pool yang masih ber-pemilik, bukan bug akses/pilihan seperti keempat fix di atas.
+
+**Verifikasi** *(laporan sesi, bukan verifikasi independen doc-keeper)*: `npm run build` bersih, **3.017 modules** (= baseline). Lint net-zero — 16 problem pre-existing di keempat file (tak terkait perubahan ini) tetap 16 sebelum dan sesudah, dikonfirmasi via `git stash`. **NOL tes runtime browser dilakukan sesi ini.**
+
+Detail: `CLAUDE.md` §Recent Changes (17 Des 2026) · `08_TECH_DEBT.md` TD-358 (DITUTUP) + TD-359 (baru) · `03_DATA_MODEL.md` entri `accounts` (catatan susulan).
+
 ## 2026-12-15
 
 ### Quotation gagal dibuat untuk EMKO FERINDO INTERMODA — nomor `QUO/MSI/2026/1343` sudah "dicuri" quotation lain lewat edit dropdown Inquiry yang tak dikunci; fix retry-on-conflict FE-only di jalur CREATE — akar masalah TETAP TERBUKA sebagai usulan (belum dieksekusi)
