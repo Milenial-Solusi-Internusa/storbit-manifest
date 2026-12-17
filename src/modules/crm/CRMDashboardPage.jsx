@@ -3346,8 +3346,10 @@ function CRMDashboardPage() {
     if (!addVisitOpen || !profile?.company_id) return;
     Promise.all([
       fetchOperationalRoster(profile.company_id),
-      // Akun parkir Lead Pool tak boleh dipilih untuk visit baru — is_in_lead_pool=false.
-      supabase.from('accounts').select('id, name').eq('company_id', profile.company_id).in('lifecycle_stage', ['lead', 'mql', 'sql', 'prospect', 'lead_pool', 'customer', 'free_agent']).eq('is_in_lead_pool', false).is('deleted_at', null).order('name').limit(1000), /* TODO: hapus 'lead_pool' setelah backfill (AUDIT_CRM_FLOW.md) */
+      // Hanya Free Agent BENERAN (is_in_lead_pool=true DAN assigned_to kosong) yang
+      // tak boleh dipilih untuk visit baru — akun pool yang masih ada pemiliknya
+      // tetap boleh dipilih (keputusan Den 8 Des 2026 — lihat 08_TECH_DEBT.md).
+      supabase.from('accounts').select('id, name').eq('company_id', profile.company_id).in('lifecycle_stage', ['lead', 'mql', 'sql', 'prospect', 'lead_pool', 'customer', 'free_agent']).or('is_in_lead_pool.eq.false,assigned_to.not.is.null').is('deleted_at', null).order('name').limit(1000), /* TODO: hapus 'lead_pool' setelah backfill (AUDIT_CRM_FLOW.md) */
     ]).then(([sales, prospRes]) => {
       setSalesProfiles(sales);
       // Suntik akun yang SUDAH tertaut ke visit yang diedit (walau parkir) supaya relasi lama tak hilang.

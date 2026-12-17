@@ -256,7 +256,10 @@ export default function LeadPoolPage({ showToast }) {
                   {search ? 'No matching prospects.' : 'No prospects in the lead pool yet.'}
                 </td></tr>
               ) : rows.map(r => {
-                const canPull = !r.pull_status || r.pull_status === 'rejected';
+                // Tombol tarik cuma untuk Free Agent BENERAN (assigned_to kosong) — akun
+                // pool yang masih ada pemiliknya pasti ditolak RPC request_lead_pool_pull
+                // (lihat migrasi 20261208000003), jadi jangan tampilkan tombolnya sama sekali.
+                const canPull = (!r.pull_status || r.pull_status === 'rejected') && !r.assigned_to;
                 return (
                   <tr key={r.id} style={{ borderBottom: `1px solid ${C.lineSoft}` }}>
                     <td style={{ padding: '10px 14px', fontWeight: 700, color: C.ink }}>{r.name || '—'}</td>

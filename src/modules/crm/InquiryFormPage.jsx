@@ -168,11 +168,13 @@ export default function InquiryFormPage({ onBack, showToast, inquiryId, mode = '
 
   useEffect(() => {
     if (!profile?.company_id) return;
-    // Akun yang sedang parkir di Lead Pool tak boleh dipilih untuk dokumen baru —
-    // harus ditarik dulu lewat approval. is_in_lead_pool=false di semua picker.
-    supabase.from('accounts').select('id, name, lifecycle_stage').eq('company_id', profile.company_id).in('lifecycle_stage', PRA_CUSTOMER_STATUS).eq('is_in_lead_pool', false).is('deleted_at', null).order('name').limit(1000)
+    // Hanya Free Agent BENERAN (is_in_lead_pool=true DAN assigned_to kosong) yang
+    // tak boleh dipilih untuk dokumen baru — harus ditarik dulu lewat approval.
+    // Akun is_in_lead_pool=true yang masih ada pemiliknya (assigned_to terisi)
+    // tetap boleh dipilih (keputusan Den 8 Des 2026 — lihat 08_TECH_DEBT.md).
+    supabase.from('accounts').select('id, name, lifecycle_stage').eq('company_id', profile.company_id).in('lifecycle_stage', PRA_CUSTOMER_STATUS).or('is_in_lead_pool.eq.false,assigned_to.not.is.null').is('deleted_at', null).order('name').limit(1000)
       .then(({ data }) => setProspects(data || []));
-    supabase.from('accounts').select('id, name, lifecycle_stage').eq('company_id', profile.company_id).in('lifecycle_stage', CUSTOMER_SIDE_STATUS).eq('is_in_lead_pool', false).is('deleted_at', null).order('name').limit(1000)
+    supabase.from('accounts').select('id, name, lifecycle_stage').eq('company_id', profile.company_id).in('lifecycle_stage', CUSTOMER_SIDE_STATUS).or('is_in_lead_pool.eq.false,assigned_to.not.is.null').is('deleted_at', null).order('name').limit(1000)
       .then(({ data }) => setCustomers(data || []));
   }, [profile?.company_id]);
 
